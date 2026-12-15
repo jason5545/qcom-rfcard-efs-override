@@ -22,7 +22,21 @@ The catch, and the reason earlier attempts failed: the files are **not** the DAT
 - **Not yet proven:** that the network actually schedules them.
 - The route-table extension in `res_twca_routes.py` is a structural inference (section 3 of the findings). Its routes are copied verbatim from a donor card with a slightly different RF front-end.
 
-As far as we could find (GitHub code search, XDA, Google, 2026-12-14/15), nobody has published a working write-up of this EFS override path for these modems: the file layout, the requirement that res and cmn both be present, or the route tables needed to add 4CC/5CC combos. If you know of earlier work, please open an issue so it can be credited.
+## Prior work
+
+This is not the first time someone has done this. **Thomas Roos (Roosted)** got there first, on a Chinese-market OnePlus 15 (X85 modem):
+
+- On [XDA, 2026-08-30/31](https://xdaforums.com/t/t-mobile-network-bands.4767969/), he described reverse-engineering the RF card format and running a rebuilt card based on the stock China card 0305, with 6 more LTE CA and 4 more EN-DC combinations. He also wrote that the way to do it is to "rebuild the RF Card (RFC), against the RFFE of your specific model, and then override it using EFS".
+- He is giving a talk at 40C3, [*Modem Citizens: Unleashing Qualcomm's Hidden RF Capabilities*](https://fahrplan.events.ccc.de/congress/2026/fahrplan/event/modem-citizens-unleashing-qualcomms-hidden-rf-capa/) (2026-12-29), and has announced that his tooling will be released as open source alongside it.
+
+The work here was done independently on a OnePlus 13 (SM8750 / X80) between 2026-12-14 and 2026-12-15, without access to his tools, which were not public as of 2026-12-15. What this repo adds is what we measured on this platform and the tools we used:
+
+- the EFS file layout (one byte different from the MBN item)
+- the requirement that res and cmn both be present
+- the route tables needed to add 4CC/5CC combos
+- how to get the modem's own RF-card load messages out of QSH trace
+
+When his tools come out, they will very likely be more complete. Please compare.
 
 ## Requirements
 

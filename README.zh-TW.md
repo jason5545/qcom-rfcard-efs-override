@@ -22,7 +22,21 @@
 - **還沒證實**：網路實際會不會排到這些組合。
 - `res_twca_routes.py` 擴充路線表的做法是從結構推出來的（findings 第 3 節）。路線是從另一張卡原樣複製來的，那張卡的 RF 前端跟這支手機不完全相同。
 
-我們在 GitHub 程式碼搜尋、XDA、Google（2026-12-14、15）上，都沒找到有人公開寫出這條 EFS 覆寫路徑的可行做法，包括檔案格式、res 和 cmn 要同時存在，以及要加 4CC／5CC 需要補的路線表。如果你知道更早的成果，請開 issue，我們會補上出處。
+## 前人成果
+
+這件事不是我們最早做到的。**Thomas Roos（XDA 上的 Roosted）** 先在國行 OnePlus 15（X85 數據機）上做到了：
+
+- 他在 [XDA（2026-08-30、31）](https://xdaforums.com/t/t-mobile-network-bands.4767969/) 說明自己逆向了 RF card 格式，用國行原廠卡 0305 重建了一張卡，多了 6 組 LTE CA、4 組 EN-DC，而且已經實際在用。他也寫到，做法是「針對自己機型的 RFFE 重建 RF Card，再用 EFS 覆寫」。
+- 他會在 40C3 演講 [*Modem Citizens: Unleashing Qualcomm's Hidden RF Capabilities*](https://fahrplan.events.ccc.de/congress/2026/fahrplan/event/modem-citizens-unleashing-qualcomms-hidden-rf-capa/)（2026-12-29），並表示工具會在演講時開源。
+
+這個 repo 是 2026-12-14～15 在 OnePlus 13（SM8750／X80）上獨立做出來的，沒有用到他的工具；到 2026-12-15 為止，他的工具還沒公開。這裡補上的是我們在這個平台實測到的東西和用到的工具：
+
+- EFS 檔案格式（跟 MBN 裡的項目差一個 byte）
+- res 和 cmn 要同時存在
+- 加 4CC／5CC 需要補的路線表
+- 怎麼從 QSH trace 拿到數據機自己載入 RF card 的訊息
+
+他的工具公開後很可能更完整，請一併參考比較。
 
 ## 需要的東西
 
