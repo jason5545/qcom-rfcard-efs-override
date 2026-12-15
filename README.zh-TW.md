@@ -1,0 +1,71 @@
+# qcom-rfcard-efs-override
+
+在數據機的 EFS 放一組 RF card 覆寫檔，替新一代 Qualcomm 數據機加上 LTE 載波聚合（CA）組合。不用刷 `modem.img`，也不用重新簽 MBN。
+
+[English](README.md)
+
+在 OnePlus 13（SM8750「Pakala」、`MPSS.DE.7.0`）上，只要在 EFS 的 `/rfc/` 放這兩個檔，數據機就會改從 EFS 讀 RF card，不再用內建 `mcfg_ddr` 的 MBN：
+
+```
+/rfc/<卡號>_0_res.dat
+/rfc/<卡號>_0_cmn.dat
+```
+
+換上修改過的 res 之後，數據機宣告的 LTE 組合（log 0xB0CD）從 **132 筆變成 153 筆**。只重啟數據機或整台冷開機都一樣生效，兩張卡的服務都正常。
+
+關鍵在格式：EFS 裡的檔案**不是** MBN 裡 DAT 的原樣。EFS 讀取端要的是 `07 <解壓後大小:u32> <zlib>`，MBN 裡的項目是 `07 <metadata:1> <解壓後大小:u32> <zlib>`。直接照搬，數據機會把大小讀錯、RF card 解析失敗，整個 RF 不初始化，兩張卡都沒服務。拿掉那一個 byte 就正常了。完整的 log 在 [docs/findings.md](docs/findings.md)（英文）。
+
+## 目前狀態
+
+- 只在一支手機、一個韌體版本、一張 RF card（0542）上測過，其他機型可能不同。
+- 已證實：數據機會讀 EFS 的這一對檔案、接受修改過的 res，並且**宣告**新增的組合。
+- **還沒證實**：網路實際會不會排到這些組合。
+- `res_twca_routes.py` 擴充路線表的做法是從結構推出來的（findings 第 3 節）。路線是從另一張卡原樣複製來的，那張卡的 RF 前端跟這支手機不完全相同。
+
+我們在 GitHub 程式碼搜尋、XDA、Google（2026-12-14、15）上，都沒找到有人公開寫出這條 EFS 覆寫路徑的可行做法，包括檔案格式、res 和 cmn 要同時存在，以及要加 4CC／5CC 需要補的路線表。如果你知道更早的成果，請開 issue，我們會補上出處。
+
+## 需要的東西
+
+- 手機要有 root，而且能存取數據機的 diag。這裡用廠商內建的 `/vendor/bin/diag_socket_log` 把 diag 接到 TCP，再透過 `adb reverse` 連回電腦，不用改 USB 設定。
+- [QCSuper](https://github.com/P1sec/QCSuper)（GPL-3.0），裝在 Python venv。這裡的工具會 import 它。
+- 從你自己韌體的 `modem.img` 取出 RF card MBN（`modem_pr/mcfg/configs/mcfg_ddr/rf/`）。**這個 repo 不附任何韌體檔案。**
+- 選用：用 [uecapabilityparser](https://github.com/HandyMenny/uecapabilityparser) 解 0xB0CD；用 `modem.img` 裡的 `qdsp6m.qdb` 解 F3／QSH 訊息。
+
+## 找出自己的 RF card 卡號
+
+EFS 的 `/rfc/rffe_scan/rffe_scan.dat` 開頭有 7 個 word 的標頭，裡面有每筆紀錄的長度、卡號和筆數。這支手機讀到的是每筆 11 個 word、卡號 542、24 筆。可以用 `tools/efs_tool.py get` 讀出來。
+
+## 步驟
+
+指令和註解見 [README.md](README.md#procedure)，順序如下：
+
+0. 先備份 modemst1、modemst2、fsg、fsc（root 下從 `/dev/block/by-name/` 用 dd 讀出，拉回電腦）。
+1. 架 diag：電腦跑 `relay.py`，`adb reverse tcp:2500 tcp:2500`，手機跑 `diag_socket_log`。
+2. 產生 EFS 格式的檔案：
+   - `extract_rfcard.py` 取出原廠的 res、cmn，第一次先用這組測。
+   - 要加組合的話，用 `res_twca_routes.py` 產生修改版 res，再用 `dat_to_efs.py` 轉成 EFS 格式。
+3. 用 `efs_rw.py put` 寫入兩個檔，工具會讀回比對雜湊並 sync。
+4. 用 `mss_restart.sh` 只重啟數據機。手機、Wi-Fi、adb 都不會斷。
+5. 確認兩張卡大約 20 秒內回到服務中，再用 `capture_b0cd.sh` 錄 0xB0CD（會開關一次飛航模式），交給 uecapabilityparser 看筆數。
+
+先放原廠那一組。兩張卡都有服務、0xB0CD 也跟原本一樣，就代表這條路在你的手機上可行，再換修改版。
+
+### 退回
+
+用 `efs_rw.py rm` 刪掉兩個檔，再跑一次 `mss_restart.sh`。
+
+檔案不對時，數據機通常還是活著，只是沒有 RF、沒有服務，diag 照常可以用，所以退回只要刪檔再重啟數據機。分區備份還是要留著，也要準備好從 recovery 寫回去的方法。
+
+## 用 F3／QSH trace 除錯
+
+```sh
+$PY tools/f3cap.py cap.f3raw 45 --restart-at 5 --qsh
+python3 tools/f3decode.py qdsp6m.qdb cap.f3raw > cap.txt
+grep -E 'RF/(RF_CARD|RFC_INITIALIZATION)' cap.txt
+```
+
+`--qsh` 只打開 RF 的 client（這顆數據機是 0x49）。**不要把所有 QSH client 全部打開再重啟數據機**：這樣做的時候，數據機一開機就反覆當機，直到斷開 diag 用戶端才停。
+
+## 授權
+
+GPL-3.0（這些工具 import 了 GPL-3.0 的 QCSuper）。使用風險自負。改變數據機宣告的能力，可能影響法規符合性和網路行為；你要為自己的裝置負責。

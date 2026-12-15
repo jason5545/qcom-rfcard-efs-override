@@ -1,0 +1,117 @@
+# qcom-rfcard-efs-override
+
+Add LTE carrier-aggregation combos on a recent Qualcomm modem by placing an RF card override in modem EFS. You don't flash `modem.img` and you don't re-sign an MBN.
+
+[正體中文說明](README.zh-TW.md)
+
+On a OnePlus 13 (SM8750 "Pakala", `MPSS.DE.7.0`), writing two files to EFS `/rfc/` makes the modem load its RF card from EFS instead of from the built-in `mcfg_ddr` MBN:
+
+```
+/rfc/<card>_0_res.dat
+/rfc/<card>_0_cmn.dat
+```
+
+With a modified res, the advertised LTE combo list (log 0xB0CD) went from **132 to 153** entries. The change survives modem restarts and cold boots, and both SIMs keep normal service.
+
+The catch, and the reason earlier attempts failed: the files are **not** the DATs exactly as stored in the MBN. The EFS loader expects `07 <raw_size:u32> <zlib>`, while the MBN items are `07 <meta:1> <raw_size:u32> <zlib>`. Copy the MBN DATs as they are and the modem misreads the size, fails to parse the RF card, and comes up with no RF at all (no service). Drop that one byte and it works. See [docs/findings.md](docs/findings.md) for the logs that show this.
+
+## Status
+
+- Tested on one phone, one firmware build, one RF card (0542). Other devices may differ.
+- Proven: the modem loads the EFS pair, accepts a modified res, and **advertises** the new combos.
+- **Not yet proven:** that the network actually schedules them.
+- The route-table extension in `res_twca_routes.py` is a structural inference (section 3 of the findings). Its routes are copied verbatim from a donor card with a slightly different RF front-end.
+
+As far as we could find (GitHub code search, XDA, Google, 2026-12-14/15), nobody has published a working write-up of this EFS override path for these modems: the file layout, the requirement that res and cmn both be present, or the route tables needed to add 4CC/5CC combos. If you know of earlier work, please open an issue so it can be credited.
+
+## Requirements
+
+- Root on the phone and access to the modem diag channel. These tools use the vendor's `/vendor/bin/diag_socket_log`, which connects diag to a TCP port, through `adb reverse`, so USB settings never change.
+- [QCSuper](https://github.com/P1sec/QCSuper) (GPL-3.0) in a Python venv. The tools import it.
+- The RF card MBNs from your own firmware's `modem.img` (`modem_pr/mcfg/configs/mcfg_ddr/rf/`). **No firmware files are included in this repo.**
+- Optional: [uecapabilityparser](https://github.com/HandyMenny/uecapabilityparser) to decode 0xB0CD, and `qdsp6m.qdb` from your `modem.img` to decode F3/QSH messages.
+
+## Find your RF card number
+
+The header of `/rfc/rffe_scan/rffe_scan.dat` in EFS names the active card. Its 7-word header includes the words per record, the card number and the record count; on this phone it read 11 words, card 542, 24 records. You can read it with `tools/efs_tool.py get`.
+
+## Procedure
+
+```sh
+# 0. Back up modemst1, modemst2, fsg, fsc first (dd from /dev/block/by-name/ as root, pull to the PC).
+
+# 1. diag over TCP
+python3 tools/relay.py relay.log &                 # 2500 for the phone, 2501 for clients
+adb reverse tcp:2500 tcp:2500
+adb shell 'su -c "nohup /vendor/bin/diag_socket_log -a 127.0.0.1 -p 2500 -r 3 >/data/local/tmp/dsl.log 2>&1 &"'
+
+# 2. Build the files (EFS layout)
+python3 tools/extract_rfcard.py rf_config_0542_0_0.mbn out/       # stock pair, a safe first test
+#   or build a modified res (example: six Taiwan combos from donor 0550):
+python3 tools/res_twca_routes.py rf_config_0542_0_0.mbn rf_config_0550_0_0.mbn --output-dir build/
+python3 tools/dat_to_efs.py build/0542-twca-routed-res.dat out/0542_0_res.dat
+
+# 3. Write both files, verify read-back, sync (QCSuper venv python)
+$PY tools/efs_rw.py put out/0542_0_cmn.dat /rfc/0542_0_cmn.dat
+$PY tools/efs_rw.py put out/0542_0_res.dat /rfc/0542_0_res.dat
+
+# 4. Restart only the modem
+adb push tools/mss_restart.sh /data/local/tmp/
+adb shell 'su -c "nohup setsid sh /data/local/tmp/mss_restart.sh >/data/local/tmp/mss_restart.log 2>&1 &"'
+
+# 5. Check: service back within ~20 s, then record 0xB0CD (toggles airplane mode once)
+QCSUPER_PY=$PY sh tools/capture_b0cd.sh out stage1
+java -jar uecapabilityparser.jar cli -i out/stage1_0xB0CD_r1.txt -t QLTE -j out/stage1.json
+```
+
+Start with the stock pair. If both SIMs come back in service and 0xB0CD is unchanged, the EFS path works on your phone, and you can try a modified res next.
+
+### Roll back
+
+```sh
+$PY tools/efs_rw.py rm /rfc/0542_0_res.dat
+$PY tools/efs_rw.py rm /rfc/0542_0_cmn.dat
+adb shell 'su -c "nohup setsid sh /data/local/tmp/mss_restart.sh >/data/local/tmp/mss_restart.log 2>&1 &"'
+```
+
+If the files are wrong, the modem usually stays up with no RF (no service) and diag still works, so rolling back is just the two `rm` commands and a restart. Keep the partition backup anyway, and a way to write it back from recovery.
+
+## Debugging with F3 / QSH trace
+
+```sh
+$PY tools/f3cap.py cap.f3raw 45 --restart-at 5 --qsh      # masks on, restart modem at 5 s, record 45 s
+python3 tools/f3decode.py qdsp6m.qdb cap.f3raw > cap.txt
+grep -E 'RF/(RF_CARD|RFC_INITIALIZATION)' cap.txt
+```
+
+`--qsh` arms only the RF client (0x49 on this modem). **Do not arm every QSH client and then restart the modem:** here that crash-looped the modem until the diag client was disconnected.
+
+## Tools
+
+| Tool | Purpose |
+|---|---|
+| `relay.py` | TCP relay between `diag_socket_log` (via adb reverse) and QCSuper clients |
+| `efs_tool.py` | Read-only EFS: `ls`, `get`, recursive `dump` |
+| `efs_rw.py` | Write, read back and compare, sync, or remove, limited to `/rfc/XXXX_0_{res,cmn}.dat` |
+| `mss_restart.sh` | Restart only the modem remoteproc (stops until offline, starts once) |
+| `logcap.py`, `capture_b0cd.sh`, `dlf_b0cd.py` | Record log 0xB0CD / 0xB826 and turn it into hexdumps for uecapabilityparser |
+| `f3cap.py`, `f3decode.py` | Record F3 + QSH trace (optionally across a modem restart) and decode them with `qdsp6m.qdb` |
+| `extract_rfcard.py`, `dat_to_efs.py` | MBN → res/cmn in EFS layout; MBN-layout DAT → EFS layout |
+| `res_roundtrip.py` | Parse the MBN's ELF/MCFG/Large-EFS items and check byte-exact round trips |
+| `res_twca_routes.py` | Add combos with matched route rows from a donor card (helpers in `res_cht5cc.py`, `res_route_tables.py`, `res_target_summary.py`) |
+| `res_mbn_v7.py` | Verify or rebuild the MBN v7 hash segment (only needed to feed a modified card to MBN-based parsers) |
+| `rffe_parse.py` | Compare a card's cmn RFFE device list with the phone's `rffe_scan.dat` |
+
+## Credits
+
+- [P1sec/QCSuper](https://github.com/P1sec/QCSuper): diag transport and EFS2 protocol.
+- [fgsect/scat](https://github.com/fgsect/scat): QShrink4 (`qdsp6m.qdb`) format and the 0x99 / 0x9D layouts.
+- [kismetwireless/kismet](https://github.com/kismetwireless/kismet) `capture_cell_diag`: the QSH-trace arm/disarm command layout and the warning that it latches.
+- [jason-akw/qcom-rfcard-mbn-parser](https://github.com/jason-akw/qcom-rfcard-mbn-parser): RES decoder, used only to verify the modified cards (not included).
+- [HandyMenny/uecapabilityparser](https://github.com/HandyMenny/uecapabilityparser): 0xB0CD decoding.
+- [msm8916-mainline/qtestsign](https://github.com/msm8916-mainline/qtestsign): MBN hash segment layout.
+- [reyzzxx/efira](https://github.com/reyzzxx/efira): `rffe_scan.dat` layout and EFS diag notes.
+
+## License
+
+GPL-3.0 (the tools import QCSuper, which is GPL-3.0). Use at your own risk. Changing what the modem advertises can affect regulatory compliance and network behaviour. You are responsible for what you do with your device.
