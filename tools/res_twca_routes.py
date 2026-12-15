@@ -11,8 +11,9 @@ are never copied. ResourceTranslator picks the base card's resource for each
 component the way the donor row pairs its bands, with the donor's sig_paths
 translated to the base's, and keeps bands of one row off each other's LNA inputs
 (the base cmn); a resource the base lacks but can express is appended to 5.31
-(5.32 counts it). A sub-variant whose paths the base card cannot express is left
-out and listed in summary.json.
+(5.32 counts it). A sub-variant whose paths the base card cannot express, or
+whose mid/high-band path pairs the base never routes together, is left out and
+listed in summary.json.
 
 New route rows are inserted where they sort, not appended: the modem finds a
 row with a binary search (lower bound) over the table ordered by the band of
@@ -451,9 +452,11 @@ class ResourceTranslator:
     The row takes the combination that, in order: has the fewest mid/high-band path pairs the base never shows in one
     row; has the fewest such pairs overall plus vote mismatches; matches the most top votes and first/tail values.
     Paths of different bands in one row must not repeat, nor share an LNA input of the base card's cmn
-    ([lna_ports]). A row is accepted when every path pair between two bands that are not low bands is one the base
-    card's own rows show together, or when every path of those bands has its LNA inputs in the cmn (none shared, as
-    above): the donor shows the pairing works on the phone's hardware, and the base's own cmn shows the inputs apart.
+    ([lna_ports]). A row is accepted only when every path pair between two bands that are not low bands is one the
+    base card's own rows show together. Separate LNA inputs alone are not enough: on 0542, sig_paths 35 and 150 run
+    through the same devices, yet the stock rows use 150 (and 147 for B1) only next to a high band (B41), and the
+    donor does the same next to B7. A build that took a B7 + B3 pairing on LNA inputs alone picked 35, and FET's
+    28A-7A-3A with B28 as PCell crash-looped the modem (trm_rf_alloc.cpp:1696, bands 0x8000044; 2026-12-15 21:44).
     """
 
     def __init__(self, base_descriptors, base_mappings, base_rows, base_resources,
@@ -537,10 +540,8 @@ class ResourceTranslator:
         for combo in itertools.product(*options):
             paths = [self.paths(choice[2]) for choice in combo]
             inputs = [set().union(*(self.lna.get(p, ()) for p in ps)) for ps in paths]
-            known = [all(p in self.lna for p in ps) for ps in paths]
             unseen = 0
             unseen_mid = 0
-            unknown_mid = 0
             clash = False
             for i, j in pairs:
                 if set(paths[i]) & set(paths[j]) or inputs[i] & inputs[j]:
@@ -550,17 +551,15 @@ class ResourceTranslator:
                 unseen += count
                 if bands[i] not in LOW_BANDS and bands[j] not in LOW_BANDS:
                     unseen_mid += count
-                    if count and not (known[i] and known[j]):
-                        unknown_mid += count
             if clash:
                 continue
-            rank = (-unknown_mid, -unseen_mid, -(unseen + sum(c[1] for c in combo)), sum(c[0] for c in combo))
+            rank = (-unseen_mid, -(unseen + sum(c[1] for c in combo)), sum(c[0] for c in combo))
             if best is None or rank > best[0]:
                 best = (rank, [c[2] for c in combo])
         if best is None:
             result = (None, "every choice repeats a sig_path or an LNA input between two bands")
         elif best[0][0] < 0:
-            result = (None, f"{-best[0][0]} mid/high-band sig_path pairs neither routed by the base card nor in its cmn")
+            result = (None, f"{-best[0][0]} mid/high-band sig_path pairs the base card never routes together")
         else:
             result = (best[1], None)
         self.cache[key] = result
