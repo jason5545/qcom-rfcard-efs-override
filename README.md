@@ -15,6 +15,12 @@ With a modified res, the advertised LTE combo list (log 0xB0CD) went from **132 
 
 The catch, and the reason earlier attempts failed: the files are **not** the DATs exactly as stored in the MBN. The EFS loader expects `07 <raw_size:u32> <zlib>`, while the MBN items are `07 <meta:1> <raw_size:u32> <zlib>`. Copy the MBN DATs as they are and the modem misreads the size, fails to parse the RF card, and comes up with no RF at all (no service). Drop that one byte and it works. See [docs/findings.md](docs/findings.md) for the logs that show this.
 
+## Why this exists
+
+The hardware can do more than the configuration lets it. On this phone (Chinese-market hardware), the active RF card 0542 declares 132 LTE CA combos, at most 3CC. The international cards for the same phone (0550–0552) declare 1,445, including 4CC and 5CC combos that Taiwanese carriers actually use. The RF front ends are nearly identical: 19 of the phone's 21 RFFE device records match card 0552 exactly. When we added 21 of those combos, the modem accepted them and both SIMs kept normal service.
+
+Roosted noticed the same on the OnePlus 15: many missing combos don't look deliberately disabled. They simply weren't configured for that market. A plausible reason, which we have not verified, is that every combo has to be RF-validated (intermodulation, desense, SAR) and tested with each carrier, so manufacturers only enable what the target market needs. If the combos were all enabled to begin with, none of this would be necessary.
+
 ## Status
 
 - Tested on one phone, one firmware build, one RF card (0542). Other devices may differ.
