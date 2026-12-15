@@ -448,7 +448,8 @@ class ResourceTranslator:
     antenna on 0542), and a row using it is dropped.
 
     For each component every base resource of that band and shape (RX, TX count) is a candidate; when none is fully
-    consistent with the votes, a new resource with the top voted paths (and the donor's other values) is offered.
+    consistent with the votes, a new resource is offered: the top voted paths, each followed by the value the base's
+    own resources put after that path, and the donor's first/tail values.
     The row takes the combination that, in order: has the fewest mid/high-band path pairs the base never shows in one
     row; has the fewest such pairs overall plus vote mismatches; matches the most top votes and first/tail values.
     Paths of different bands in one row must not repeat, nor share an LNA input of the base card's cmn
@@ -494,6 +495,13 @@ class ResourceTranslator:
                 for (band1, paths1), (band2, paths2) in itertools.combinations(parts, 2):
                     if band1 != band2:
                         self.stock_pairs.update(frozenset((p, q)) for p in paths1 for q in paths2)
+        # The value that follows a sig_path in the base card's own resources (always 0 on 0542; the donors use 1 and 2).
+        counts = collections.defaultdict(collections.Counter)
+        for values in base_resources:
+            for k in range(2, 14, 2):
+                if values[k] != 255:
+                    counts[values[k]][values[k + 1]] += 1
+        self.associated = {path: top_path(counter) for path, counter in counts.items()}
         self.cache = {}
 
     def options(self, band, dv):
@@ -513,28 +521,20 @@ class ResourceTranslator:
             values = list(dv)
             for k in slots:
                 values[k] = tops[k]
+                values[k + 1] = self.associated.get(tops[k], dv[k + 1])
             result.append((-1, 0, tuple(values)))
         return result, None
 
     def paths(self, resource):
         return resource_paths(self.base_resources[resource] if isinstance(resource, int) else resource)
 
-    def translate(self, donor_row):
-        """(resources per component, None) or (None, reason)."""
-        key = tuple(donor_row)
-        if key in self.cache:
-            return self.cache[key]
-        bands = []
-        options = []
-        for route_id in donor_row[:-1]:
-            a, b = self.donor_mappings[route_id]
-            band = descriptor_band(self.donor_descriptors[a])
-            choices, reason = self.options(band, self.donor_resources[b])
-            if choices is None:
-                self.cache[key] = (None, reason)
-                return self.cache[key]
-            bands.append(band)
-            options.append(choices)
+    def components(self, donor_row):
+        """(band, donor resource values) per component of a donor row."""
+        return [(descriptor_band(self.donor_descriptors[a]), self.donor_resources[b])
+                for a, b in (self.donor_mappings[route_id] for route_id in donor_row[:-1])]
+
+    def search(self, bands, options):
+        """The best combination of one option per component: (rank, resources), or None when every one clashes."""
         pairs = [(i, j) for i, j in itertools.combinations(range(len(bands)), 2) if bands[i] != bands[j]]
         best = None
         for combo in itertools.product(*options):
@@ -556,6 +556,23 @@ class ResourceTranslator:
             rank = (-unseen_mid, -(unseen + sum(c[1] for c in combo)), sum(c[0] for c in combo))
             if best is None or rank > best[0]:
                 best = (rank, [c[2] for c in combo])
+        return best
+
+    def translate(self, donor_row):
+        """(resources per component, None) or (None, reason)."""
+        key = tuple(donor_row)
+        if key in self.cache:
+            return self.cache[key]
+        bands = []
+        options = []
+        for band, dv in self.components(donor_row):
+            choices, reason = self.options(band, dv)
+            if choices is None:
+                self.cache[key] = (None, reason)
+                return self.cache[key]
+            bands.append(band)
+            options.append(choices)
+        best = self.search(bands, options)
         if best is None:
             result = (None, "every choice repeats a sig_path or an LNA input between two bands")
         elif best[0][0] < 0:
@@ -564,6 +581,65 @@ class ResourceTranslator:
             result = (best[1], None)
         self.cache[key] = result
         return result
+
+    def lower(self, donor_row):
+        """A donor row the base cannot route, with some 4RX components taken at 2RX: (resources, lowered component
+        indexes), or None.
+
+        On 0542 a band on the first antenna pins its switch (cmn device 61 port 10: B1/B3 state 00, or 03 next to
+        B41; B7 0b), so B7 leaves B1/B3 their third and fourth antenna only, and B7 itself has two. The donor
+        cards have no sub-variant that small, so one is made: the fewest mid/high-band components are lowered to
+        2RX (the first such set in order) so that the row passes the same checks as any other. A lowered component
+        takes any of the base's own 2RX resources of its band with the same number of TX paths.
+        """
+        components = self.components(donor_row)
+        bands = [band for band, _ in components]
+        four = [i for i, (band, dv) in enumerate(components)
+                if band not in LOW_BANDS and resource_shape(dv)[0] == 4]
+        for count in range(1, len(four) + 1):
+            for lowered in itertools.combinations(four, count):
+                options = []
+                for i, (band, dv) in enumerate(components):
+                    if i in lowered:
+                        choices = [(0, 0, b) for b in self.candidates.get((band, 2, resource_shape(dv)[1]), [])]
+                    else:
+                        choices, _ = self.options(band, dv)
+                    if not choices:
+                        break
+                    options.append(choices)
+                else:
+                    best = self.search(bands, options)
+                    if best is not None and best[0][0] == 0:
+                        return best[1], lowered
+        return None
+
+
+LOWER_ANTENNAS = {3: 2, 8: 6}
+"""RRC dl_ant of a component at 4 layers -> the same class at 2 (class A 3 -> 2, class C 8 -> 6). Records of one
+combo that differ in MIMO differ in these bytes only (checked on 0542, 0550, 0850)."""
+
+
+def lower_record(record, donor_descriptors_of_row, lowered):
+    """The RRC record with the lowered row components at 2 layers, and their descriptors at 2RX.
+
+    A row component is matched to its record component by signature. Returns (record, descriptors) or None when
+    a lowered component has no 2-layer form.
+    """
+    parts = list(components(record))
+    used = set()
+    record = bytearray(record)
+    descriptors = list(donor_descriptors_of_row)
+    for i in lowered:
+        signature = descriptor_signature(descriptors[i])
+        for j, part in enumerate(parts):
+            if j not in used and component_signature(part) == signature and part[2] in LOWER_ANTENNAS:
+                break
+        else:
+            return None
+        used.add(j)
+        record[2 + 8 * j + 3] = LOWER_ANTENNAS[parts[j][2]]
+        descriptors[i] = descriptors[i][:2] + b"\x12" + descriptors[i][3:]
+    return bytes(record), descriptors
 
 
 def insert_repeated_after(data, number, payloads):
@@ -597,6 +673,10 @@ def main():
         "--ul-ca", action="store_true",
         help="also take UL CA sub-variants: copy the donor's row for each UL band that takes the UL path",
     )
+    parser.add_argument(
+        "--lower-mimo", action="store_true",
+        help="when the base card cannot route a sub-variant, try it with 4RX components at 2RX (a new RRC record)",
+    )
     args = parser.parse_args()
     if (args.marker_index is None) != (args.marker_sha is None):
         parser.error("--marker-index and --marker-sha must be used together")
@@ -625,16 +705,35 @@ def main():
     targets = tuple(args.targets)
     all_matches = match_targets(donor_raw, targets, ul_ca=args.ul_ca)
     dropped = collections.OrderedDict()
+    lowered_records = set()
+    donor_record_set = set(rrc_records(donor_raw))
     for match in all_matches:
         if match["status"] not in ("unique", "ul_ca"):
             dropped.setdefault(match["record"], (match, f"{match['status']} {match['hits']}"))
             continue
         number = match["field"]
-        resources, reason = translator.translate(match["donor_rows"][number][match["donor_row"]])
+        donor_row = match["donor_rows"][number][match["donor_row"]]
+        match["descriptors"] = [donor_descriptors[donor_mappings[route_id][0]] for route_id in donor_row[:-1]]
+        resources, reason = translator.translate(donor_row)
+        if resources is None and args.lower_mimo and match["status"] == "unique":
+            # A UL CA sub-variant is never lowered: its two TX paths would have to be checked against each other.
+            found = translator.lower(donor_row)
+            made = lower_record(match["record"], match["descriptors"], found[1]) if found else None
+            if made is not None:
+                match["donor_record"] = match["record"]
+                match["record"], match["descriptors"] = made
+                match["lowered"] = [descriptor_band(match["descriptors"][i]) for i in found[1]]
+                match["expression"] = lte_expression(match["record"])
+                resources = found[0]
+                if match["record"] in lowered_records or match["record"] in donor_record_set or match["record"] in base["records"]:
+                    resources = None
+                    reason = "lowered to a sub-variant that is already there"
+                else:
+                    lowered_records.add(match["record"])
         if resources is None:
-            dropped.setdefault(match["record"], (match, reason))
+            dropped.setdefault(match.get("donor_record", match["record"]), (match, reason))
         match["resources"] = resources
-    matches = [m for m in all_matches if m["record"] not in dropped]
+    matches = [m for m in all_matches if m.get("resources") is not None and m["record"] not in dropped]
     found = {m["target"] for m in all_matches}
     kept_targets = {m["target"] for m in matches}
     missing = [target for target in targets if target not in found]
@@ -682,7 +781,7 @@ def main():
         number = match["field"]
         donor_row = match["donor_rows"][number][match["donor_row"]]
         picked = [r if isinstance(r, int) else index_of(resource_lookup, resources, r) for r in match["resources"]]
-        parts = [(donor_descriptors[donor_mappings[rid][0]], b) for rid, b in zip(donor_row[:-1], picked)]
+        parts = list(zip(match["descriptors"], picked))
         match["expected"] = (tuple((d, resources[b]) for d, b in parts), donor_row[-1])
         key = (number, match["expected"])
         if key in canonical_lookup:
@@ -878,6 +977,7 @@ def main():
         target_summary[match["target"]].append({
             "donor_record_index": match["record_index"],
             "rrc_expression": match["expression"],
+            "lowered_bands": match.get("lowered", []),
             "rrc_record_sha256": sha(match["record"]),
             "donor_field": match["field"],
             "donor_row": match["donor_row"],
@@ -897,6 +997,7 @@ def main():
         ],
         "target_records": len(added_records),
         "target_records_with_unique_donor_route": sum(match["status"] == "unique" for match in matches),
+        "lowered_records": len({match["record"] for match in matches if match.get("lowered")}),
         "ul_ca_records": len({match["record"] for match in matches if match["status"] == "ul_ca"}),
         "ul_ca_route_rows": sum(match["status"] == "ul_ca" for match in matches),
         "route_match": "unique band + UL presence + DL MIMO + UL/DL bandwidth descriptor signature",
