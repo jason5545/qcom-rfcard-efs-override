@@ -15,6 +15,8 @@ With a modified res, the advertised LTE combo list (log 0xB0CD) went from **132 
 
 The catch, and the reason earlier attempts failed: the files are **not** the DATs exactly as stored in the MBN. The EFS loader expects `07 <raw_size:u32> <zlib>`, while the MBN items are `07 <meta:1> <raw_size:u32> <zlib>`. Copy the MBN DATs as they are and the modem misreads the size, fails to parse the RF card, and comes up with no RF at all (no service). Drop that one byte and it works. See [docs/findings.md](docs/findings.md) for the logs that show this.
 
+No computer? A fork of the Efira app, [jason5545/efira](https://github.com/jason5545/efira), does this on a rooted phone (Info → EFS → RF card). It builds the files from the phone's own RF cards and writes them to EFS. Building has been checked on the OnePlus 13; writing from the app has not been tested yet.
+
 ## Why this exists
 
 The hardware can do more than the configuration lets it. On this phone (Chinese-market hardware), the active RF card 0542 declares 132 LTE CA combos, at most 3CC. The international cards for the same phone (0550–0552) declare 1,445, including 4CC and 5CC combos that Taiwanese carriers actually use. The RF front ends are nearly identical: 19 of the phone's 21 RFFE device records match card 0552 exactly. When we added 21 of those combos, the modem accepted them and both SIMs kept normal service.

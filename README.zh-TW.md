@@ -15,6 +15,8 @@
 
 關鍵在格式：EFS 裡的檔案**不是** MBN 裡 DAT 的原樣。EFS 讀取端要的是 `07 <解壓後大小:u32> <zlib>`，MBN 裡的項目是 `07 <metadata:1> <解壓後大小:u32> <zlib>`。直接照搬，數據機會把大小讀錯、RF card 解析失敗，整個 RF 不初始化，兩張卡都沒服務。拿掉那一個 byte 就正常了。完整的 log 在 [docs/findings.md](docs/findings.md)（英文）。
 
+沒有電腦也行：Efira App 的 fork [jason5545/efira](https://github.com/jason5545/efira) 可以在有 root 的手機上做這件事（Info → EFS → RF card），直接用手機自己的 RF card 產生檔案、寫進 EFS。產生檔案已經在 OnePlus 13 上驗過，從 App 寫入還沒測。
+
 ## 為什麼要做這個
 
 硬體做得到的，比設定檔允許的多。這支手機是國行硬體，現用的 RF card 0542 只宣告 132 筆 LTE CA 組合，最多 3CC。同一款手機的國際版卡（0550～0552）有 1,445 筆，台灣電信實際會用到的 4CC、5CC 都在裡面。兩邊的 RF 前端幾乎一樣：手機 21 筆 RFFE 裝置紀錄裡，有 19 筆跟 0552 完全相同。我們加進去 21 筆組合，數據機照樣接受，兩張卡的服務也都正常。
