@@ -191,6 +191,12 @@ The donors have no sub-variant small enough for 0542's B7: theirs are B7 at four
 
 With the twelve targets and `--ul-ca --lower-mimo`: donor 0550/0552 gives 160 LTE combos (14 lowered records; EFS `159f2ed3…`), donor 0850 172 (10 lowered; `92cdf39b…`), adding 28A-7A, 28A-7A-3A, 28A-7A-1A and 8A-7A-7A-3A-3A with every band at two layers (and, from 055x, 41C-28A-3A and 41C-3A-1A with one band lowered). 7A-3C-1A and 7A-7A-3A-3A-1A stay out: next to B7, B3 and B1 would both need the third and fourth antenna. Not on the phone yet; off by default.
 
+### Receive chain groups: why B7 + B3 + B1 does not fit 0542
+
+The receive chain byte sorts 0542's mid/high-band paths into three groups: a (0x15, 0x08, 0x0e, 0x01: four antennas), b (0x16, 0x09, 0x0f, 0x02: four antennas) and c (0x14, 0x07: the first two antennas only). In all 131 stock rows a group serves one mid/high band at a time, and every row with three mid/high bands takes exactly one of each (B3 on b, B1 on a, B41 on c, for example); a group behaves like a receiver with one local oscillator. B7 has paths in a and b only, on the first two antennas, with the first-antenna switch at 0b. A second band then has the other full group's third and fourth antenna; a third would need group c, which only reaches the first two antennas, where its switch state (03) is not B7's. So no combo of B7 with two more mid/high bands can be routed on 0542, not even 1A-3A-7A: 7A-3C-1A and 7A-7A-3A-3A-1A are out of reach by editing RES.
+
+The international card does route them because its group c is complete (chain bytes 0x0d and 0x00 on the third and fourth antenna, which no 054x cmn defines) and its front end is wired differently (B3's first antenna is transceiver 70 port 5 for all three groups, against 69/7, 70/8 and 71/9 on 0542; it also has a transceiver 74). Its 7A-3C-1A puts B7 on b's first two antennas, B1 on all of a and B3 on all of c. Doing the same on the China hardware would mean new sig_path definitions in cmn for chains the files do not show it has.
+
 The RF trace also shows how a route row is matched after the band search: `compare_ra_entry_with_req` compares, per component, band, UL and DL layers, TX bandwidth and class, RX bandwidth class, PCell flag and technology against the descriptor (`have/need`). A configuration the network sets up needs a row whose descriptors meet it.
 
 
