@@ -29,6 +29,8 @@ This is not the first time someone has done this. **Thomas Roos (Roosted)** got 
 - On [XDA, 2026-08-30/31](https://xdaforums.com/t/t-mobile-network-bands.4767969/), he described reverse-engineering the RF card format and running a rebuilt card based on the stock China card 0305, with 6 more LTE CA and 4 more EN-DC combinations. He also wrote that the way to do it is to "rebuild the RF Card (RFC), against the RFFE of your specific model, and then override it using EFS".
 - He is giving a talk at 40C3, [*Modem Citizens: Unleashing Qualcomm's Hidden RF Capabilities*](https://fahrplan.events.ccc.de/congress/2026/fahrplan/event/modem-citizens-unleashing-qualcomms-hidden-rf-capa/) (2026-12-29), and has announced that his tooling will be released as open source alongside it.
 
+**As far as we know, this repo is the first public release of working tools and a complete procedure for this:** build a modified RF card, write it to EFS in the layout the modem accepts, and verify what the modem advertises. Roosted described the approach publicly in August 2026, but did not publish tools or file-level details. The public RF-card parsers (`jason-akw/qcom-rfcard-mbn-parser` and its forks) can decode cards and import a modified DAT, but have no encoder, no route-table builder and no EFS loading. If you know of an earlier public release, please open an issue.
+
 The work here was done independently on a OnePlus 13 (SM8750 / X80) between 2026-12-14 and 2026-12-15, without access to his tools, which were not public as of 2026-12-15. What this repo adds is what we measured on this platform and the tools we used:
 
 - the EFS file layout (one byte different from the MBN item)

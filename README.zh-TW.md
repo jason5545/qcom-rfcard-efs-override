@@ -29,6 +29,8 @@
 - 他在 [XDA（2026-08-30、31）](https://xdaforums.com/t/t-mobile-network-bands.4767969/) 說明自己逆向了 RF card 格式，用國行原廠卡 0305 重建了一張卡，多了 6 組 LTE CA、4 組 EN-DC，而且已經實際在用。他也寫到，做法是「針對自己機型的 RFFE 重建 RF Card，再用 EFS 覆寫」。
 - 他會在 40C3 演講 [*Modem Citizens: Unleashing Qualcomm's Hidden RF Capabilities*](https://fahrplan.events.ccc.de/congress/2026/fahrplan/event/modem-citizens-unleashing-qualcomms-hidden-rf-capa/)（2026-12-29），並表示工具會在演講時開源。
 
+**就我們所知，這個 repo 是第一個公開的可用工具和完整做法**，包括：做出修改過的 RF card、用數據機接受的格式寫進 EFS，以及驗證數據機宣告的內容。Roosted 在 2026 年 8 月公開講過這個方向，但沒有公開工具，也沒有檔案層級的細節。公開的 RF card 解析工具（`jason-akw/qcom-rfcard-mbn-parser` 和它的 fork）能解碼，也能匯入改好的 DAT，但沒有產生器、沒有路線表的建法，也沒有寫進 EFS 的方法。如果你知道更早的公開發布，請開 issue。
+
 這個 repo 是 2026-12-14～15 在 OnePlus 13（SM8750／X80）上獨立做出來的，沒有用到他的工具；到 2026-12-15 為止，他的工具還沒公開。這裡補上的是我們在這個平台實測到的東西和用到的工具：
 
 - EFS 檔案格式（跟 MBN 裡的項目差一個 byte）
