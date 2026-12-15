@@ -141,6 +141,47 @@ def route_index(raw):
     return descriptors, mappings, rows, index
 
 
+def ul_components(record):
+    """How many components of an RRC record carry UL."""
+    return sum(1 for part in components(record) if part[3] > 0)
+
+
+def loose_signature(descriptor):
+    """descriptor_signature, but UL presence read from the UL bandwidth instead of the direction code.
+
+    In a UL CA route row only one component has direction code 2; the others keep code 0 but carry a UL
+    bandwidth. Code 3 never starts a mapping in an LTE row, so it is read here as code 0 or 2 would be.
+    """
+    code = struct.unpack_from("<H", descriptor)[0]
+    ul = struct.unpack_from("<H", descriptor, 6)[0]
+    return (code // 4, ul > 0, descriptor[2], ul, struct.unpack_from("<H", descriptor, 8)[0])
+
+
+def ul_ca_rows(record, number, signature, descriptors, mappings, rows):
+    """The donor rows of a UL CA record (UL on two or more components), or None when they are not clean.
+
+    The donor keeps one row per component that takes the UL path (direction code 2): for UL on B28 and B7,
+    one row with code 2 on B28 and one with code 2 on B7, both with UL bandwidth on both. Accepted only when
+    every row matching the record's signature (UL read from the bandwidth) has exactly one code-2 component,
+    on a UL band, and the rows cover each UL band exactly once.
+    """
+    ul_bands = sorted(part[0] for part in components(record) if part[3] > 0)
+    if len(set(ul_bands)) != len(ul_bands):
+        return None
+    hits = []
+    for row_index, row in enumerate(rows.get(number, [])):
+        firsts = [descriptors[mappings[route_id][0]] for route_id in row[:-1]]
+        if tuple(sorted(loose_signature(d) for d in firsts)) != signature:
+            continue
+        code2 = [struct.unpack_from("<H", d)[0] // 4 for d in firsts if struct.unpack_from("<H", d)[0] % 4 == 2]
+        if len(code2) != 1 or code2[0] not in ul_bands:
+            return None
+        hits.append((code2[0], row_index))
+    if sorted(band for band, _ in hits) != ul_bands:
+        return None
+    return [row_index for _, row_index in sorted(hits)]
+
+
 def canonical_row(row, descriptors, mappings):
     return (
         tuple((descriptors[a], descriptors[b]) for a, b in (mappings[rid] for rid in row[:-1])),
@@ -148,7 +189,7 @@ def canonical_row(row, descriptors, mappings):
     )
 
 
-def match_targets(raw, targets):
+def match_targets(raw, targets, ul_ca=False):
     descriptors, mappings, rows, index = route_index(raw)
     matches = []
     for record_index, record in enumerate(rrc_records(raw)):
@@ -169,6 +210,19 @@ def match_targets(raw, targets):
             status = {0: "no_match", 1: "unique"}.get(len(hits), "multiple")
         else:
             hits = []
+        if ul_ca and status == "no_match" and ul_components(record) >= 2:
+            ul_hits = ul_ca_rows(record, number, signature, descriptors, mappings, rows)
+            if ul_hits is None:
+                status = "ul_ca_unclear"
+            else:
+                for part, hit in enumerate(ul_hits):
+                    matches.append({
+                        "target": target, "record": record, "record_index": record_index,
+                        "expression": expression, "field": number, "signature": signature,
+                        "status": "ul_ca", "hits": ul_hits, "donor_row": hit, "ul_ca_part": part,
+                        "donor_descriptors": descriptors, "donor_mappings": mappings, "donor_rows": rows,
+                    })
+                continue
         matches.append({
             "target": target,
             "record": record,
@@ -222,6 +276,10 @@ def main():
     parser.add_argument("--marker-index", type=int)
     parser.add_argument("--marker-sha")
     parser.add_argument("--audit-cards", type=Path)
+    parser.add_argument(
+        "--ul-ca", action="store_true",
+        help="also take UL CA sub-variants: copy the donor's row for each UL band that takes the UL path",
+    )
     args = parser.parse_args()
     if (args.marker_index is None) != (args.marker_sha is None):
         parser.error("--marker-index and --marker-sha must be used together")
@@ -237,10 +295,10 @@ def main():
         raise SystemExit("base MCFG segment round trip failed")
 
     targets = tuple(args.targets)
-    matches = match_targets(donor_raw, targets)
+    matches = match_targets(donor_raw, targets, ul_ca=args.ul_ca)
     by_target = collections.Counter(match["target"] for match in matches)
     missing = [target for target in targets if not by_target[target]]
-    invalid = [match for match in matches if match["status"] != "unique"]
+    invalid = [match for match in matches if match["status"] not in ("unique", "ul_ca")]
     if missing or invalid:
         details = [f"missing={missing}"] if missing else []
         details += [
@@ -350,7 +408,8 @@ def main():
                 if simple_lte(lte_expression(record)) == marker_key] != [args.marker_index]:
             raise SystemExit("marker key is not unique")
         base_records = base_records[:args.marker_index] + base_records[args.marker_index + 1:]
-    added_records = [match["record"] for match in matches]
+    # A UL CA record has one match per route row; the RRC record itself goes in once.
+    added_records = list(dict.fromkeys(match["record"] for match in matches))
     if set(added_records) & set(base_records):
         raise SystemExit("a donor RRC record already exists in base")
     records = base_records + added_records
@@ -461,8 +520,10 @@ def main():
         "base": str(args.base),
         "donor": str(args.donor),
         "targets": target_summary,
-        "target_records": len(matches),
-        "target_records_with_unique_donor_route": len(matches),
+        "target_records": len(added_records),
+        "target_records_with_unique_donor_route": sum(match["status"] == "unique" for match in matches),
+        "ul_ca_records": len({match["record"] for match in matches if match["status"] == "ul_ca"}),
+        "ul_ca_route_rows": sum(match["status"] == "ul_ca" for match in matches),
         "route_match": "unique band + UL presence + DL MIMO + UL/DL bandwidth descriptor signature",
         "mimo_mapping": {"2Rx": "0x12", "4Rx": "0x22"},
         "bandwidth_unit": "100 kHz",

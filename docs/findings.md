@@ -100,6 +100,16 @@ RES is a schema-less protobuf. The parts that matter:
 
 The signature matching is a structural inference. The physical meaning of the rest of each descriptor (and of the second descriptor in each mapping) has not been confirmed. Donor descriptors are copied verbatim, so the new routes are the donor card's routes. The donor card's front-end differs slightly from this phone's (see `tools/rffe_parse.py` for comparing cmn device lists with `rffe_scan.dat`).
 
+### UL CA variants
+
+A combo's RRC records include variants with UL on two components (UL CA). None of them has a route row with its exact signature, because in a row only one component carries direction code 2. The other UL component keeps code 0 but has a non-zero UL bandwidth. The donor keeps one row for each UL band that can take the UL path: for UL on B28 and B7, one row has code 2 on B28 and another has code 2 on B7, and both have UL bandwidth on both bands.
+
+Read UL presence from the UL bandwidth instead, and card 0550's 1,045 single-UL records still match exactly as before. Of its 184 UL CA records, 180 match exactly two rows, one per UL band on the UL path. The other 4 put UL twice on one band and match four rows. The stock China card 0542 has no UL CA record at all.
+
+`res_twca_routes.py --ul-ca` takes such a variant with all of its rows, and only when they form this clean set: each matching row has exactly one code-2 component, on a UL band, and together they cover each UL band once. The RRC record goes in once. Without the flag, or when the rows are not clean, the build stops as before. With the flag, the original six targets give the same file (EFS layout `3d51723e…`).
+
+The six B28 targets (`28A-7A-3A`, `28A-7A-1A`, `28A-3A-1A`, `28A-7A`, `28A-3A`, `28A-1A`) need this: card 0542 has no LTE CA with B28 at all. With the original six and donor 0550, the result is 132 → 184 LTE records, 14 of them UL CA with 28 rows. Neither the modem nor the network has seen this build yet.
+
 ## 4. Seeing why the modem rejects something: F3 and QSH trace
 
 - The modem image ships its QShrink4 string database at `image/pakala/qdsp6m.qdb` in `modem.img`. It is a 64-byte header with magic `\x7fQDB`, followed by zlib-compressed text. `<Content>` maps F3 (0x99) hashes and `<MtraceContent>` maps QSH trace (0x9D) hashes. fgsect/scat's `load_qsr4_hash` documents the format.

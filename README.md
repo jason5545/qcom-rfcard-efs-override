@@ -122,7 +122,7 @@ grep -E 'RF/(RF_CARD|RFC_INITIALIZATION)' cap.txt
 | `f3cap.py`, `f3decode.py` | Record F3 + QSH trace (optionally across a modem restart) and decode them with `qdsp6m.qdb` |
 | `extract_rfcard.py`, `dat_to_efs.py` | MBN → res/cmn in EFS layout; MBN-layout DAT → EFS layout |
 | `res_roundtrip.py` | Parse the MBN's ELF/MCFG/Large-EFS items and check byte-exact round trips |
-| `res_twca_routes.py` | Add combos with matched route rows from a donor card (helpers in `res_cht5cc.py`, `res_route_tables.py`, `res_target_summary.py`) |
+| `res_twca_routes.py` | Add combos with matched route rows from a donor card; `--ul-ca` also takes UL CA variants (findings §3) (helpers in `res_cht5cc.py`, `res_route_tables.py`, `res_target_summary.py`) |
 | `res_mbn_v7.py` | Verify or rebuild the MBN v7 hash segment (only needed to feed a modified card to MBN-based parsers) |
 | `rffe_parse.py` | Compare a card's cmn RFFE device list with the phone's `rffe_scan.dat` |
 
