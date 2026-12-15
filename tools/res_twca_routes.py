@@ -4,14 +4,32 @@
 Route matching uses each component's band, UL presence, DL MIMO, and UL/DL
 bandwidth. It does not use RRC or route-row ordering.
 
-  res_twca_routes.py BASE.mbn DONOR.mbn --output-dir DIR \
-      [--marker-index 51 --marker-sha SHA256] [--audit-cards CARD_DIR]
+A route ID is a field 6.3 mapping (bg_info_idx, sr_rsrc_idx): the first index is
+a field 6.1 descriptor, copied from the donor; the second indexes the LTE
+single-radio resources of field 5.31, which name the card's own sig_paths and so
+are never copied. ResourceTranslator picks the base card's resource for each
+component the way the donor row pairs its bands, with the donor's sig_paths
+translated to the base's; a resource the base lacks but can express is appended
+to 5.31 (5.32 counts it). A sub-variant whose paths the base card cannot express,
+or whose mid/high-band path pairs the base never routes together, is left out
+and listed in summary.json.
+
+New route rows are inserted where they sort, not appended: the modem finds a
+row with a binary search (lower bound) over the table ordered by the band of
+each component in row order, so a row out of that order is never found and the
+RF allocation for that combo fails (TRM then takes the modem down). Every
+stock card is in this order; the build checks that it stays so and that a
+simulated lower-bound search finds every added row.
+
+  res_twca_routes.py BASE.mbn DONOR.mbn --output-dir DIR [--ul-ca] \
+      [--targets ...] [--marker-index 51 --marker-sha SHA256] [--audit-cards CARD_DIR]
 """
 
 import argparse
 import collections
 import csv
 import hashlib
+import itertools
 import json
 import struct
 import zlib
@@ -19,7 +37,7 @@ from pathlib import Path
 
 from res_cht5cc import (
     components, encode_varint, lte_expression, protobuf_fields, read_card,
-    replace_fields, simple_lte,
+    read_varint, replace_fields, simple_lte,
 )
 from res_route_tables import route_fields
 from res_roundtrip import build_dat, parse_segment, rebuild_segment
@@ -38,8 +56,8 @@ MIMO = {(1, 2): 0x12, (1, 3): 0x22, (3, 6): 0x12, (3, 8): 0x22}
 ROUTE_FIELDS = [
     "target", "donor_record_index", "expression", "donor_field", "donor_row",
     "final_row", "route_status", "component", "donor_route_id", "donor_pair",
-    "final_pair", "final_route_id", "descriptor_a", "descriptor_b",
-    "a_status", "b_status",
+    "final_pair", "final_route_id", "descriptor_a", "donor_paths", "paths",
+    "a_status", "resource_status",
 ]
 AUDIT_FIELDS = [
     "card", "target", "record_index", "expression", "field", "status",
@@ -182,6 +200,50 @@ def ul_ca_rows(record, number, signature, descriptors, mappings, rows):
     return [row_index for _, row_index in sorted(hits)]
 
 
+def row_band_key(row, descriptors, mappings):
+    """The modem's sort key of a route row: the band of each component, in row order."""
+    return tuple(struct.unpack_from("<H", descriptors[mappings[route_id][0]])[0] // 4 for route_id in row[:-1])
+
+
+def lower_bound(keys, key):
+    """The modem's search (rfc_ca_bg_entries_binary_search): lower bound, mid = (lo + hi) // 2."""
+    lo, hi = 0, len(keys)
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if keys[mid] < key:
+            lo = mid + 1
+        else:
+            hi = mid
+    return lo
+
+
+def upper_bound(keys, key):
+    lo, hi = 0, len(keys)
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if keys[mid] <= key:
+            lo = mid + 1
+        else:
+            hi = mid
+    return lo
+
+
+def band_order_inversions(table, descriptors, mappings):
+    keys = [row_band_key(row, descriptors, mappings) for row in table]
+    return [i for i in range(1, len(keys)) if keys[i] < keys[i - 1]]
+
+
+def reachable(table, row_index, descriptors, mappings):
+    """Whether the modem's lower-bound search lands in the run of equal keys that holds this row."""
+    keys = [row_band_key(row, descriptors, mappings) for row in table]
+    position = lower_bound(keys, keys[row_index])
+    while position < len(keys) and keys[position] == keys[row_index]:
+        if position == row_index:
+            return True
+        position += 1
+    return False
+
+
 def canonical_row(row, descriptors, mappings):
     return (
         tuple((descriptors[a], descriptors[b]) for a, b in (mappings[rid] for rid in row[:-1])),
@@ -267,6 +329,217 @@ def audit_cards(cards_dir, targets, output):
     return summary
 
 
+LOW_BANDS = frozenset({5, 8, 12, 13, 14, 17, 18, 19, 20, 26, 28, 29, 71})
+"""LTE bands below 1 GHz. Their receive paths are shared with mid/high bands on the stock cards (B8 63/64 sit on the
+same devices 0/1 as B3 36/39 in the RF trace, in the same rows), so a low-band path pair the base card never shows
+does not count against a translated row."""
+
+
+def resource_values(entry):
+    """The 18 packed varints of a field 5.31 (LTE single-radio resource) entry: v[2,4,6,8] RX0-3 and v[10,12]
+    TX0-1 sig_path (255 = unused), the rest kept as they are."""
+    outer = field(protobuf_fields(entry), 1)[6]
+    packed = field(protobuf_fields(outer), 1)[6]
+    values = []
+    pos = 0
+    while pos < len(packed):
+        value, pos = read_varint(packed, pos)
+        values.append(value)
+    if len(values) != 18:
+        raise ValueError(f"resource entry has {len(values)} values instead of 18")
+    return tuple(values)
+
+
+def encode_resource(values):
+    packed = b"".join(encode_varint(value) for value in values)
+    inner = b"\x0a" + encode_varint(len(packed)) + packed
+    return b"\x0a" + encode_varint(len(inner)) + inner
+
+
+def lte_resources(raw):
+    """Field 5.31 entries and their values; 5.32 must count them."""
+    entries = protobuf_fields(field(protobuf_fields(raw), 5)[6])
+    payloads = [entry[6] for entry in entries if entry[0] == 31]
+    if field(entries, 32)[6] != len(payloads):
+        raise ValueError("field 5.32 does not count field 5.31")
+    values = [resource_values(payload) for payload in payloads]
+    if any(encode_resource(v) != payload for v, payload in zip(values, payloads)):
+        raise ValueError("field 5.31 entry does not re-encode to the same bytes")
+    return values
+
+
+def resource_paths(values):
+    return [value for value in values[2:14:2] if value != 255]
+
+
+def resource_shape(values):
+    """(RX paths, TX paths)."""
+    return sum(v != 255 for v in values[2:10:2]), sum(v != 255 for v in values[10:14:2])
+
+
+def descriptor_band(descriptor):
+    return struct.unpack_from("<H", descriptor)[0] // 4
+
+
+def route_usage(descriptors, mappings, rows):
+    """Descriptor bytes -> resources it maps to in the route rows; resource -> bands that use it."""
+    by_descriptor = collections.defaultdict(set)
+    bands = collections.defaultdict(set)
+    for table in rows.values():
+        for row in table:
+            for route_id in row[:-1]:
+                a, b = mappings[route_id]
+                by_descriptor[descriptors[a]].add(b)
+                bands[b].add(descriptor_band(descriptors[a]))
+    return by_descriptor, bands
+
+
+def top_path(counter):
+    """The most voted path; the lower path number on a tie."""
+    return min(counter.items(), key=lambda item: (-item[1], item[0]))[0]
+
+
+class ResourceTranslator:
+    """Picks the base card's single-radio resources (field 5.31) for a donor route row.
+
+    The second index of a field 6.3 mapping is sr_rsrc_idx into 5.31, the card's own sig_path numbering, so a donor
+    resource is never copied. The donor is the same phone family with more receive paths configured; its rows say how
+    the phone pairs bands. Its sig_paths are translated by votes learned from what both cards carry: for every
+    descriptor both cards route, base and donor resources with the same first/tail values and the same used slots
+    are aligned slot by slot. A donor path with no vote has no base counterpart (for example B7's third and fourth
+    antenna on 0542), and a row using it is dropped.
+
+    For each component every base resource of that band and shape (RX, TX count) is a candidate; when none is fully
+    consistent with the votes, a new resource with the top voted paths (and the donor's other values) is offered.
+    The row takes the combination that, in order: has the fewest mid/high-band path pairs the base never shows in one
+    row; has the fewest such pairs overall plus vote mismatches; matches the most top votes and first/tail values.
+    Paths of different bands in one row must not repeat. A row is accepted only when every path pair between two
+    bands that are not low bands is one the base card's own rows show together.
+    """
+
+    def __init__(self, base_descriptors, base_mappings, base_rows, base_resources,
+                 donor_descriptors, donor_mappings, donor_rows, donor_resources):
+        self.base_resources = base_resources
+        self.donor_descriptors = donor_descriptors
+        self.donor_mappings = donor_mappings
+        self.donor_resources = donor_resources
+        base_use, base_bands = route_usage(base_descriptors, base_mappings, base_rows)
+        donor_use, _ = route_usage(donor_descriptors, donor_mappings, donor_rows)
+        self.votes = collections.defaultdict(collections.Counter)
+        for descriptor, base_indexes in base_use.items():
+            band = descriptor_band(descriptor)
+            for x in donor_use.get(descriptor, ()):
+                dv = donor_resources[x]
+                for b in base_indexes:
+                    bv = base_resources[b]
+                    if dv[:2] != bv[:2] or dv[16:] != bv[16:]:
+                        continue
+                    if any((bv[k] == 255) != (dv[k] == 255) for k in range(2, 14, 2)):
+                        continue
+                    for k in range(2, 14, 2):
+                        if bv[k] != 255:
+                            self.votes[(band, dv[k])][bv[k]] += 1
+        self.candidates = collections.defaultdict(list)
+        for b in sorted(base_bands):
+            for band in sorted(base_bands[b]):
+                self.candidates[(band,) + resource_shape(base_resources[b])].append(b)
+        self.stock_pairs = set()
+        for table in base_rows.values():
+            for row in table:
+                parts = [(descriptor_band(base_descriptors[base_mappings[r][0]]),
+                          resource_paths(base_resources[base_mappings[r][1]])) for r in row[:-1]]
+                for (band1, paths1), (band2, paths2) in itertools.combinations(parts, 2):
+                    if band1 != band2:
+                        self.stock_pairs.update(frozenset((p, q)) for p in paths1 for q in paths2)
+        self.cache = {}
+
+    def options(self, band, dv):
+        """(score, vote mismatches, resource) per candidate: an int index into the base 5.31, or a values tuple."""
+        slots = [k for k in range(2, 14, 2) if dv[k] != 255]
+        for k in slots:
+            if (band, dv[k]) not in self.votes:
+                return None, f"B{band} sig_path {dv[k]} has no base counterpart"
+        tops = {k: top_path(self.votes[(band, dv[k])]) for k in slots}
+        result = []
+        for b in self.candidates.get((band,) + resource_shape(dv), []):
+            bv = self.base_resources[b]
+            mismatches = sum(bv[k] not in self.votes[(band, dv[k])] for k in slots)
+            score = sum(bv[k] == tops[k] for k in slots) + 2 * (bv[:2] == dv[:2]) + (bv[16:] == dv[16:])
+            result.append((score, mismatches, b))
+        if not any(mismatches == 0 for _, mismatches, _ in result):
+            values = list(dv)
+            for k in slots:
+                values[k] = tops[k]
+            result.append((-1, 0, tuple(values)))
+        return result, None
+
+    def paths(self, resource):
+        return resource_paths(self.base_resources[resource] if isinstance(resource, int) else resource)
+
+    def translate(self, donor_row):
+        """(resources per component, None) or (None, reason)."""
+        key = tuple(donor_row)
+        if key in self.cache:
+            return self.cache[key]
+        bands = []
+        options = []
+        for route_id in donor_row[:-1]:
+            a, b = self.donor_mappings[route_id]
+            band = descriptor_band(self.donor_descriptors[a])
+            choices, reason = self.options(band, self.donor_resources[b])
+            if choices is None:
+                self.cache[key] = (None, reason)
+                return self.cache[key]
+            bands.append(band)
+            options.append(choices)
+        pairs = [(i, j) for i, j in itertools.combinations(range(len(bands)), 2) if bands[i] != bands[j]]
+        best = None
+        for combo in itertools.product(*options):
+            paths = [self.paths(choice[2]) for choice in combo]
+            unseen = 0
+            unseen_mid = 0
+            clash = False
+            for i, j in pairs:
+                if set(paths[i]) & set(paths[j]):
+                    clash = True
+                    break
+                count = sum(frozenset((p, q)) not in self.stock_pairs for p in paths[i] for q in paths[j])
+                unseen += count
+                if bands[i] not in LOW_BANDS and bands[j] not in LOW_BANDS:
+                    unseen_mid += count
+            if clash:
+                continue
+            rank = (-unseen_mid, -(unseen + sum(c[1] for c in combo)), sum(c[0] for c in combo))
+            if best is None or rank > best[0]:
+                best = (rank, [c[2] for c in combo])
+        if best is None:
+            result = (None, "every choice repeats a sig_path between two bands")
+        elif best[0][0] < 0:
+            result = (None, f"{-best[0][0]} mid/high-band sig_path pairs the base card never routes together")
+        else:
+            result = (best[1], None)
+        self.cache[key] = result
+        return result
+
+
+def insert_repeated_after(data, number, payloads):
+    """Appends length-delimited fields `number` right after its last occurrence."""
+    entries = [entry for entry in protobuf_fields(data) if entry[0] == number]
+    if not entries:
+        raise ValueError(f"field {number} not found")
+    position = entries[-1][5]
+    encoded = b"".join(encode_varint(number << 3 | 2) + encode_varint(len(p)) + p for p in payloads)
+    return data[:position] + encoded + data[position:]
+
+
+def resource_row(row, descriptors, mappings, resources):
+    """A route row by what it routes: (descriptor, resource values) per component, then the terminator."""
+    return (
+        tuple((descriptors[a], resources[b]) for a, b in (mappings[rid] for rid in row[:-1])),
+        row[-1],
+    )
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("base", type=Path)
@@ -294,18 +567,36 @@ def main():
                        {base["item"]["path"]: base["dat"]}) != base["segment"]:
         raise SystemExit("base MCFG segment round trip failed")
 
+    top6, base_descriptors, base_mappings = route_node_tables(base_raw)
+    _, base_rows = route_fields(base_raw)
+    base_resources = lte_resources(base_raw)
+    _, donor_descriptors, donor_mappings = route_node_tables(donor_raw)
+    _, donor_rows = route_fields(donor_raw)
+    donor_resources = lte_resources(donor_raw)
+    translator = ResourceTranslator(base_descriptors, base_mappings, base_rows, base_resources,
+                                    donor_descriptors, donor_mappings, donor_rows, donor_resources)
+
+    # A sub-variant (RRC record) goes in only when every one of its donor rows matched and translated.
     targets = tuple(args.targets)
-    matches = match_targets(donor_raw, targets, ul_ca=args.ul_ca)
-    by_target = collections.Counter(match["target"] for match in matches)
-    missing = [target for target in targets if not by_target[target]]
-    invalid = [match for match in matches if match["status"] not in ("unique", "ul_ca")]
-    if missing or invalid:
-        details = [f"missing={missing}"] if missing else []
-        details += [
-            f"{m['target']} record {m['record_index']}: {m['status']} {m['hits']}"
-            for m in invalid
-        ]
-        raise SystemExit("donor route matching failed: " + "; ".join(details))
+    all_matches = match_targets(donor_raw, targets, ul_ca=args.ul_ca)
+    dropped = collections.OrderedDict()
+    for match in all_matches:
+        if match["status"] not in ("unique", "ul_ca"):
+            dropped.setdefault(match["record"], (match, f"{match['status']} {match['hits']}"))
+            continue
+        number = match["field"]
+        resources, reason = translator.translate(match["donor_rows"][number][match["donor_row"]])
+        if resources is None:
+            dropped.setdefault(match["record"], (match, reason))
+        match["resources"] = resources
+    matches = [m for m in all_matches if m["record"] not in dropped]
+    found = {m["target"] for m in all_matches}
+    kept_targets = {m["target"] for m in matches}
+    missing = [target for target in targets if target not in found]
+    unbuilt = [target for target in targets if target in found and target not in kept_targets]
+    if not matches:
+        raise SystemExit("nothing to build: " + "; ".join(
+            [f"missing={missing}"] + [f"{m['target']} record {m['record_index']}: {why}" for m, why in dropped.values()]))
 
     out = args.output_dir
     out.mkdir(parents=True, exist_ok=True)
@@ -313,57 +604,54 @@ def main():
     if args.audit_cards:
         audit_summary = audit_cards(args.audit_cards, targets, out / "target-audit.tsv")
 
-    top6, base_descriptors, base_mappings = route_node_tables(base_raw)
-    _, base_rows = route_fields(base_raw)
     descriptors = list(base_descriptors)
     mappings = list(base_mappings)
+    resources = list(base_resources)
     final_rows = {number: list(table) for number, table in base_rows.items()}
     appended_rows = collections.defaultdict(list)
     descriptor_lookup = {}
     for index, descriptor in enumerate(descriptors):
         descriptor_lookup.setdefault(descriptor, index)
+    resource_lookup = {}
+    for index, values in enumerate(resources):
+        resource_lookup.setdefault(values, index)
     mapping_lookup = {}
     for index, (a, b) in enumerate(mappings):
-        mapping_lookup.setdefault((descriptors[a], descriptors[b]), index)
+        mapping_lookup.setdefault((descriptors[a], b), index)
     canonical_lookup = {}
     route_origin = {}
     for number, table in final_rows.items():
         for row_index, row in enumerate(table):
-            key = (number, canonical_row(row, descriptors, mappings))
+            key = (number, resource_row(row, descriptors, mappings, resources))
             canonical_lookup.setdefault(key, row_index)
             route_origin.setdefault(key, "base")
 
-    def descriptor_index(raw):
-        if raw in descriptor_lookup:
-            return descriptor_lookup[raw], "existing"
-        descriptors.append(raw)
-        index = len(descriptors) - 1
-        descriptor_lookup[raw] = index
-        return index, "appended"
+    def index_of(lookup, table, item):
+        if item in lookup:
+            return lookup[item]
+        table.append(item)
+        lookup[item] = len(table) - 1
+        return lookup[item]
 
     for match in matches:
         number = match["field"]
         donor_row = match["donor_rows"][number][match["donor_row"]]
-        donor_descriptors = match["donor_descriptors"]
-        donor_mappings = match["donor_mappings"]
-        key = (number, canonical_row(donor_row, donor_descriptors, donor_mappings))
+        picked = [r if isinstance(r, int) else index_of(resource_lookup, resources, r) for r in match["resources"]]
+        parts = [(donor_descriptors[donor_mappings[rid][0]], b) for rid, b in zip(donor_row[:-1], picked)]
+        match["expected"] = (tuple((d, resources[b]) for d, b in parts), donor_row[-1])
+        key = (number, match["expected"])
         if key in canonical_lookup:
             match["final_row"] = canonical_lookup[key]
             match["route_status"] = "existing_base" if route_origin[key] == "base" else "reused_added"
             continue
         route_ids = []
-        for donor_route_id in donor_row[:-1]:
-            donor_a, donor_b = donor_mappings[donor_route_id]
-            raw_pair = (donor_descriptors[donor_a], donor_descriptors[donor_b])
-            if raw_pair in mapping_lookup:
-                route_id = mapping_lookup[raw_pair]
-            else:
-                base_a, _ = descriptor_index(raw_pair[0])
-                base_b, _ = descriptor_index(raw_pair[1])
-                mappings.append((base_a, base_b))
-                route_id = len(mappings) - 1
-                mapping_lookup[raw_pair] = route_id
-            route_ids.append(route_id)
+        for descriptor, b in parts:
+            if (descriptor, b) in mapping_lookup:
+                route_ids.append(mapping_lookup[(descriptor, b)])
+                continue
+            mappings.append((index_of(descriptor_lookup, descriptors, descriptor), b))
+            mapping_lookup[(descriptor, b)] = len(mappings) - 1
+            route_ids.append(len(mappings) - 1)
         new_row = tuple(route_ids) + (donor_row[-1],)
         final_rows.setdefault(number, []).append(new_row)
         appended_rows[number].append(new_row)
@@ -371,6 +659,29 @@ def main():
         match["route_status"] = "added"
         canonical_lookup[key] = match["final_row"]
         route_origin[key] = "added"
+
+    # Put every added row where it sorts (after the rows with an equal key), then renumber the matches.
+    for number, table in base_rows.items():
+        if band_order_inversions(table, descriptors, mappings):
+            raise SystemExit(f"base route field {number} is not in band order; cannot insert rows into it")
+    position_of = {}
+    for number, added in appended_rows.items():
+        base_count = len(base_rows.get(number, []))
+        tags = [("base", i) for i in range(base_count)]
+        merged = list(base_rows.get(number, []))
+        for k, row in enumerate(added):
+            keys = [row_band_key(existing, descriptors, mappings) for existing in merged]
+            at = upper_bound(keys, row_band_key(row, descriptors, mappings))
+            merged.insert(at, row)
+            tags.insert(at, ("added", k))
+        final_rows[number] = merged
+        position_of[number] = ({tag: index for index, tag in enumerate(tags)}, base_count)
+    for match in matches:
+        if match["field"] in position_of:
+            positions, base_count = position_of[match["field"]]
+            old = match["final_row"]
+            tag = ("base", old) if old < base_count else ("added", old - base_count)
+            match["final_row"] = positions[tag]
 
     new_field6 = replace_fields(top6, {
         1: b"".join(descriptors),
@@ -381,21 +692,25 @@ def main():
     base_field5 = field(protobuf_fields(base_raw), 5)[6]
     replacements = {}
     pending_inserts = []
-    for number, table in appended_rows.items():
-        payload = b"".join(struct.pack(f"<{len(row)}H", *row) for row in table)
-        entries = protobuf_fields(base_field5)
+    entries = protobuf_fields(base_field5)
+    for number in appended_rows:
+        payload = b"".join(struct.pack(f"<{len(row)}H", *row) for row in final_rows[number])
         existing = [entry for entry in entries if entry[0] == number]
         if existing:
-            replacements[number] = existing[0][6] + payload
+            replacements[number] = payload
         else:
             lower = [candidate for candidate in TABLE_FOR_COMPONENTS.values()
                      if candidate < number and any(entry[0] == candidate for entry in entries)]
             if not lower:
                 raise SystemExit(f"cannot place new route field {number}")
             pending_inserts.append((max(lower), number, payload))
+    if len(resources) > len(base_resources):
+        replacements[32] = len(resources)
     new_field5 = replace_fields(base_field5, replacements) if replacements else base_field5
     for existing_number, new_number, payload in pending_inserts:
         new_field5 = insert_after_protobuf(new_field5, existing_number, new_number, payload)
+    if len(resources) > len(base_resources):
+        new_field5 = insert_repeated_after(new_field5, 31, [encode_resource(v) for v in resources[len(base_resources):]])
 
     base_records = list(base["records"])
     marker_key = None
@@ -422,28 +737,37 @@ def main():
     if rrc_records(new_raw) != records:
         raise SystemExit("RRC append validation failed")
     _, check_descriptors, check_mappings = route_node_tables(new_raw)
+    check_resources = lte_resources(new_raw)
     if check_descriptors[:len(base_descriptors)] != base_descriptors:
         raise SystemExit("original descriptors changed")
     if check_mappings[:len(base_mappings)] != base_mappings:
         raise SystemExit("original mappings changed")
-    if check_descriptors != descriptors or check_mappings != mappings:
+    if check_resources[:len(base_resources)] != base_resources:
+        raise SystemExit("original 5.31 resources changed")
+    if check_descriptors != descriptors or check_mappings != mappings or check_resources != resources:
         raise SystemExit("route table round trip failed")
+    for a, b in check_mappings[len(base_mappings):]:
+        if a >= len(check_descriptors) or b >= len(check_resources):
+            raise SystemExit("a new mapping points outside field 6.1 or 5.31")
     _, check_route_rows = route_fields(new_raw)
     if check_route_rows != final_rows:
         raise SystemExit("route rows changed during protobuf rebuild")
     for number, table in base_rows.items():
-        if check_route_rows[number][:len(table)] != table:
+        kept = check_route_rows[number]
+        if number in position_of:
+            added_positions = {index for tag, index in position_of[number][0].items() if tag[0] == "added"}
+            kept = [row for index, row in enumerate(kept) if index not in added_positions]
+        if kept != table:
             raise SystemExit(f"original route field {number} changed")
+    for number, table in check_route_rows.items():
+        if band_order_inversions(table, check_descriptors, check_mappings):
+            raise SystemExit(f"route field {number} is out of band order")
     for match in matches:
+        if not reachable(check_route_rows[match["field"]], match["final_row"], check_descriptors, check_mappings):
+            raise SystemExit(f"route row for {match['target']} would not be found by the modem's search")
         row = check_route_rows[match["field"]][match["final_row"]]
-        expected = canonical_row(match["donor_rows"][match["field"]][match["donor_row"]],
-                                 match["donor_descriptors"], match["donor_mappings"])
-        if canonical_row(row, check_descriptors, check_mappings) != expected:
-            raise SystemExit(f"route descriptor mismatch for {match['target']}")
-        for route_id in row[:-1]:
-            a, b = check_mappings[route_id]
-            if a >= len(check_descriptors) or b >= len(check_descriptors):
-                raise SystemExit(f"dangling descriptor in route ID {route_id}")
+        if resource_row(row, check_descriptors, check_mappings, check_resources) != match["expected"]:
+            raise SystemExit(f"route mismatch for {match['target']}")
 
     old_top = protobuf_fields(base_raw)
     new_top = protobuf_fields(new_raw)
@@ -470,16 +794,15 @@ def main():
     (out / f"{prefix}-ph2.bin").write_bytes(segment)
     cmn_item = next(item for item in base["items"] if item.get("path", "").endswith("_cmn.dat"))
     (out / f"{card}-original-cmn.dat").write_bytes(cmn_item["data"])
+    efs = dat[:1] + dat[2:]
 
     report_rows = []
-    base_descriptor_set = set(base_descriptors)
     for match in matches:
         donor_row = match["donor_rows"][match["field"]][match["donor_row"]]
         final_row = final_rows[match["field"]][match["final_row"]]
         for component, (donor_route_id, final_route_id) in enumerate(zip(donor_row[:-1], final_row[:-1])):
-            donor_a, donor_b = match["donor_mappings"][donor_route_id]
-            raw_a = match["donor_descriptors"][donor_a]
-            raw_b = match["donor_descriptors"][donor_b]
+            donor_a, donor_b = donor_mappings[donor_route_id]
+            a, b = mappings[final_route_id]
             report_rows.append({
                 "target": match["target"],
                 "donor_record_index": match["record_index"],
@@ -491,12 +814,13 @@ def main():
                 "component": component,
                 "donor_route_id": f"0x{donor_route_id:04X}",
                 "donor_pair": f"{donor_a}/{donor_b}",
-                "final_pair": f"{mappings[final_route_id][0]}/{mappings[final_route_id][1]}",
+                "final_pair": f"{a}/{b}",
                 "final_route_id": f"0x{final_route_id:04X}",
-                "descriptor_a": raw_a.hex(),
-                "descriptor_b": raw_b.hex(),
-                "a_status": "existing" if raw_a in base_descriptor_set else "appended",
-                "b_status": "existing" if raw_b in base_descriptor_set else "appended",
+                "descriptor_a": donor_descriptors[donor_a].hex(),
+                "donor_paths": ",".join(map(str, resource_paths(donor_resources[donor_b]))),
+                "paths": ",".join(map(str, resource_paths(resources[b]))),
+                "a_status": "existing" if a < len(base_descriptors) else "appended",
+                "resource_status": "existing" if b < len(base_resources) else "appended",
             })
     with (out / "routes.tsv").open("w", newline="") as stream:
         writer = csv.DictWriter(stream, fieldnames=ROUTE_FIELDS, delimiter="\t", lineterminator="\n")
@@ -520,11 +844,18 @@ def main():
         "base": str(args.base),
         "donor": str(args.donor),
         "targets": target_summary,
+        "targets_missing_in_donor": missing,
+        "targets_not_built": unbuilt,
+        "dropped_records": [
+            {"target": m["target"], "donor_record_index": m["record_index"], "expression": m["expression"], "reason": why}
+            for m, why in dropped.values()
+        ],
         "target_records": len(added_records),
         "target_records_with_unique_donor_route": sum(match["status"] == "unique" for match in matches),
         "ul_ca_records": len({match["record"] for match in matches if match["status"] == "ul_ca"}),
         "ul_ca_route_rows": sum(match["status"] == "ul_ca" for match in matches),
         "route_match": "unique band + UL presence + DL MIMO + UL/DL bandwidth descriptor signature",
+        "resource_choice": "donor row translated to base 5.31 resources (sig_path votes, stock path pairs)",
         "mimo_mapping": {"2Rx": "0x12", "4Rx": "0x22"},
         "bandwidth_unit": "100 kHz",
         "lte_before": len(base["records"]),
@@ -538,17 +869,21 @@ def main():
         "route_mappings_before": len(base_mappings),
         "route_mappings_after": len(mappings),
         "route_mappings_appended": len(mappings) - len(base_mappings),
+        "lte_resources_before": len(base_resources),
+        "lte_resources_after": len(resources),
+        "lte_resources_appended": len(resources) - len(base_resources),
         "route_rows_appended": {str(number): len(table) for number, table in appended_rows.items()},
+        "route_rows_order": "inserted in band order; every target row found by a simulated lower-bound search",
         "route_rows_reused_from_base": sum(match["route_status"] == "existing_base" for match in matches),
         "route_rows_reused_from_added": sum(match["route_status"] == "reused_added" for match in matches),
         "metadata_byte": f"0x{dat[1]:02X}",
         "raw_size": len(new_raw),
         "dat_size": len(dat),
         "dat_sha256": sha(dat),
+        "efs_sha256": sha(efs),
         "cmn_sha256": sha(cmn_item["data"]),
         "all_route_ids_resolve": True,
         "base_records_preserved_in_order": True,
-        "route_signature_validated_on_donor": True,
         "rffe_hardware_verified": False,
         "efs_loader_verified": False,
         "audit": audit_summary,

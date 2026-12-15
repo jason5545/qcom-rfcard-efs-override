@@ -106,9 +106,84 @@ A combo's RRC records include variants with UL on two components (UL CA). None o
 
 Read UL presence from the UL bandwidth instead, and card 0550's 1,045 single-UL records still match exactly as before. Of its 184 UL CA records, 180 match exactly two rows, one per UL band on the UL path. The other 4 put UL twice on one band and match four rows. The stock China card 0542 has no UL CA record at all.
 
-`res_twca_routes.py --ul-ca` takes such a variant with all of its rows, and only when they form this clean set: each matching row has exactly one code-2 component, on a UL band, and together they cover each UL band once. The RRC record goes in once. Without the flag, or when the rows are not clean, the build stops as before. With the flag, the original six targets give the same file (EFS layout `3d51723e…`).
+`res_twca_routes.py --ul-ca` takes such a variant with all of its rows, and only when they form this clean set: each matching row has exactly one code-2 component, on a UL band, and together they cover each UL band once. The RRC record goes in once. Without the flag, or when the rows are not clean, those sub-variants are left out.
 
-The six B28 targets (`28A-7A-3A`, `28A-7A-1A`, `28A-3A-1A`, `28A-7A`, `28A-3A`, `28A-1A`) need this: card 0542 has no LTE CA with B28 at all. With the original six and donor 0550, the result is 132 → 184 LTE records, 14 of them UL CA with 28 rows. Neither the modem nor the network has seen this build yet.
+The six B28 targets (`28A-7A-3A`, `28A-7A-1A`, `28A-3A-1A`, `28A-7A`, `28A-3A`, `28A-1A`) need this: card 0542 has no LTE CA with B28 at all. With the original six and donor 0550, the result is 132 → 184 LTE records, 14 of them UL CA with 28 rows. On the phone this build (appended, `3af7c3ab…`) crash-looped the modem; see the next section.
+
+### Route tables must stay in band order
+
+The modem does not scan a route table: it binary-searches it. In the RF QSH trace the "resources LUT" of `rfc_ca_search_mc_bg_entry` is exactly field 5's table for that many band groups (`there are 76 entries for 2 BGs` = the 76 rows of field 38 in the B28 build), `bg_info_idx` is a field 6.1 descriptor index, and `rfc_ca_bg_entries_binary_search` probes it as a lower bound with `mid = (lo + hi) / 2`:
+
+```
+B3+B7  probes 38, 19, 9, 14, 17, 18  → row 18   (same as a simulation on the band key)
+B7+B3  probes 38, 19, 29, 34, 36, 37 → row 38
+```
+
+The sort key is the band of each component in row order. All 43 stock cards on this firmware have zero inversions on that key in every table (field 36–44), including 983 rows in card 0550's field 40.
+
+The first builds appended new rows at the end. Out of order, none of them could be found: with B28 targets FET configured 28A-7A-3A, the RF allocation failed and TRM took the modem down every ~50 s (`trm_rf_alloc.cpp:1696:RF alloc returned FALSE for bands: 0x0 0x0 0x8000044`, bits 2/6/27 = B3/B7/B28). The original six had the same problem (`3d51723e…`); the networks had apparently not configured any of them yet.
+
+`res_twca_routes.py` now inserts each row after the rows with an equal key, checks that every table stays in order and that a simulated lower-bound search finds every target row. Those sorted builds (the original six `a175d7cb…`, the B28 build `bc9fcb65…`, donor 0552 `e9350c4a…`) still copied the donor's second index; see the next two sections.
+
+### The second index selects a single-radio resource
+
+A field 6.3 mapping is `(bg_info_idx, sr_rsrc_idx)`. The trace pairs match the mapping table (`bg_info_idx 25 → sr_rsrc_idx[0] 96` is mapping 223 `(25, 96)`; `(134, 16)`, `(135, 25)`, `(15, 68)`, `(60, 61)` likewise). The second index is not a descriptor index. In the observed allocations LTE reads field 5.31 and NR reads field 5.61; the table is selected by technology and receive form, so the largest second index over all mappings is not a useful bound for either table. Seventeen of the 43 stock cards disprove the earlier claim that this maximum always equals the 5.31 count minus one:
+
+```
+0650 0700 0701 0702 0703 0704 0800 0801 0802
+0841 0842 0843 0860 0861 0862 0950 0951
+```
+
+Fields 5.31 and 5.61 have the same nesting: an outer field 1 message, whose field 1 contains packed varints. Every one of the 8,422 field-5.31 and 7,347 field-5.61 entries across the 43 cards has exactly 18 values. The trace establishes the positions below; it does not establish all of the remaining field names.
+
+```
+v[0], v[1]       small enum/mask values, exact meaning open
+v[2], v[4]       RX0, RX1 sig_path
+v[6], v[8]       RX2, RX3 sig_path (255 = unused)
+v[10], v[12]     TX0, TX1 sig_path (255 = unused)
+v[3,5,7,9,11,13] path-associated values (0/1/2 seen), exact meaning open
+v[14], v[15]     always 255
+v[16], v[17]     mode/tail values; v[17] is only 30 or 31, exact meaning open
+```
+
+For example, stock 0542's B3 4RX resource and the NR n78 resource at the same numeric index in the other table decode as follows:
+
+```
+5.31[42] = [67,51,36,0,39,0,42,0,44,0,45,0,46,0,255,255,74,30]
+           → B3 RX 36/39/42/44, TX 45/46 in the RF trace
+
+5.31[68] = [244,243,42,0,44,0,255,255,255,255,46,0,255,255,255,255,74,30]
+           → B3 2RX 42/44, TX 46; devices 2/3/12 in the RF trace
+
+5.61[16] = [135,85,136,0,137,0,138,0,139,0,141,0,255,255,255,255,83,30]
+           → NR n78 RX 136/137/138/139, TX 141 in the RF trace
+```
+
+The binary search described above searches the route rows. After a mapping matches, `sr_rsrc_idx` directly indexes the resource table; there is no second binary search within 5.31 or 5.61. Appending resources and updating 5.32 therefore does not introduce a sort-order constraint. All 43 stock cards have zero band-order inversions over 17,208 route rows.
+
+### Picking the base card's resources for a donor row
+
+The earlier generator copied the donor's second index as if it were a descriptor index: with B28 + UL CA, 68 of 101 new mappings pointed past 0542's 148 entries. A donor's 5.31 entry cannot be copied either, because it names the donor's own sig_paths.
+
+What the RF trace shows about devices matters here. On 0542, B3 RX 36/39/42/44 are devices 0/1/2/3 and 41/43 are 10/11; B7 56/59 are devices 0/1 and 55/58 are 8/9; B8 63/64 are devices 0/1 too. Low and mid bands can share a device (the stock rows put B8 63/64 next to B3 36/39/42/44), but the stock rows never put two mid bands on the same one: with B1 and B3 together, one takes the 15/35 group and the other the 16/36 group, and any row with B7 keeps B1/B3 at 2RX. So a choice made one mapping at a time, without the rest of the row, can put B7 56/59 next to B3 36/39/42/44 on devices 0/1. A sig_path conflict check does not see that.
+
+`res_twca_routes.py` now translates the donor row instead (`ResourceTranslator`):
+
+- **Votes.** For every descriptor both cards route, base and donor resources with the same first/tail values and the same used slots are aligned slot by slot; each aligned pair is a vote "donor path → base path" for that band.
+- **Candidates.** For each component, every base resource of the same band and shape (RX count, TX count). When none agrees with the votes in every slot, a new resource with the top-voted paths (the donor's other values kept) is offered and appended to 5.31 if picked, with 5.32 updated.
+- **Row choice.** The combination with the fewest mid/high-band path pairs the base never routes together, then the fewest such pairs overall plus vote mismatches, then the most top-vote and first/tail matches. Paths of different bands in a row must not repeat.
+- **Acceptance.** A row is taken only when every path pair between two bands that are not low bands (< 1 GHz) is one the base's own rows show together, and every donor path has a base counterpart. Otherwise the sub-variant is left out and listed in summary.json; the rest is built.
+
+Checked on the 43 rows both cards carry with identical descriptors: 39 come out exactly as 0542 routes them, 3 differ only in using one TX where 0542 uses two, 1 cannot be translated.
+
+With base 0542 and donor 0550 (0552 gives the same file), the twelve targets with `--ul-ca` give 132 → 146 LTE combos: 28A-3A-1A (7 sub-variants), 28A-3A (4), 28A-1A (4), 8A-3C-1A (3); 14 records, 4 of them UL CA. It appends 7 descriptors, 7 mappings and one 5.31 entry, B28 DL-only on 0542's paths 73/74 (`[245,244,73,0,74,0,255…,135,31]`). EFS layout `f9d55cb8…`. Left out:
+
+- B7 with four antennas (24 records, all of 28A-7A): the donor uses B7's third and fourth antenna paths, which 0542 does not have.
+- 8A-7A-7A-3A-3A, 7A-7A-3A-3A-1A, 7A-3C-1A, 28A-7A-3A, 28A-7A-1A (B7 2RX) and 41C-28A-3A, 41C-3A-1A: mid-band pairs 0542 never routes together. The donor's B3 has three receive chains per antenna and moves to the third when B7 takes one; 0542's B3 has two on its third and fourth antenna. Deciding these needs the sig_path → device table in cmn (fields 1.43 / 1.44, 201 entries each), not decoded yet.
+
+Donors 0850–0852 build more of the six (41C-28A-3A and 41C-3A-1A as well, 15 sub-variants), but their RF front end matches the phone's in 8 of 21 devices, against 19 for 0552.
+
+None of these builds has been on the phone yet.
 
 ## 4. Seeing why the modem rejects something: F3 and QSH trace
 
