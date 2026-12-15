@@ -9,10 +9,10 @@ a field 6.1 descriptor, copied from the donor; the second indexes the LTE
 single-radio resources of field 5.31, which name the card's own sig_paths and so
 are never copied. ResourceTranslator picks the base card's resource for each
 component the way the donor row pairs its bands, with the donor's sig_paths
-translated to the base's; a resource the base lacks but can express is appended
-to 5.31 (5.32 counts it). A sub-variant whose paths the base card cannot express,
-or whose mid/high-band path pairs the base never routes together, is left out
-and listed in summary.json.
+translated to the base's, and keeps bands of one row off each other's LNA inputs
+(the base cmn); a resource the base lacks but can express is appended to 5.31
+(5.32 counts it). A sub-variant whose paths the base card cannot express is left
+out and listed in summary.json.
 
 New route rows are inserted where they sort, not appended: the modem finds a
 row with a binary search (lower bound) over the table ordered by the band of
@@ -381,6 +381,43 @@ def descriptor_band(descriptor):
     return struct.unpack_from("<H", descriptor)[0] // 4
 
 
+def lna_ports(cmn_raw):
+    """sig_path -> the receiver LNA inputs it uses, from the card's cmn.
+
+    cmn field 1 holds the sig_path list (field 31: count, then one entry per path with the path number in field 1)
+    and, in the same order, one field 44 per path: the chain of devices along it, each a message with type (1),
+    device (2) and port (3). Type 13 is the transceiver: (device, port) is the LNA input. On 0542, B3 36 and B7 56 are
+    both transceiver 70 port 8 (RF trace: device 0), and no stock row puts two bands on one LNA input; cards with
+    wideband LNAs (0550, 0680) do share some, so this is the base card's own rule, read from its own cmn.
+    """
+    inner = protobuf_fields(field(protobuf_fields(cmn_raw), 1)[6])
+    paths = []
+    for entry in protobuf_fields(field(inner, 31)[6]):
+        if entry[0] == 2:
+            numbers = protobuf_fields(entry[6])
+            paths.append(numbers[0][6] if numbers else 0)
+    chains = [entry[6] for entry in inner if entry[0] == 44]
+    if len(chains) != len(paths):
+        raise ValueError("cmn field 44 does not follow the sig_path list")
+    ports = {}
+    for path, chain in zip(paths, chains):
+        found = set()
+        for element in protobuf_fields(chain):
+            if element[0] != 2:
+                continue
+            values = {item[0]: item[6] for item in protobuf_fields(element[6]) if item[1] == 0}
+            if values.get(1, 0) == 13:
+                found.add((values.get(2, 0), values.get(3, 0)))
+        ports[path] = frozenset(found)
+    return ports
+
+
+def card_cmn(card):
+    """The decompressed cmn of a card read by read_card."""
+    item = next(item for item in card["items"] if item.get("path", "").endswith("_cmn.dat"))
+    return zlib.decompress(item["data"][6:])
+
+
 def route_usage(descriptors, mappings, rows):
     """Descriptor bytes -> resources it maps to in the route rows; resource -> bands that use it."""
     by_descriptor = collections.defaultdict(set)
@@ -413,13 +450,16 @@ class ResourceTranslator:
     consistent with the votes, a new resource with the top voted paths (and the donor's other values) is offered.
     The row takes the combination that, in order: has the fewest mid/high-band path pairs the base never shows in one
     row; has the fewest such pairs overall plus vote mismatches; matches the most top votes and first/tail values.
-    Paths of different bands in one row must not repeat. A row is accepted only when every path pair between two
-    bands that are not low bands is one the base card's own rows show together.
+    Paths of different bands in one row must not repeat, nor share an LNA input of the base card's cmn
+    ([lna_ports]). A row is accepted when every path pair between two bands that are not low bands is one the base
+    card's own rows show together, or when every path of those bands has its LNA inputs in the cmn (none shared, as
+    above): the donor shows the pairing works on the phone's hardware, and the base's own cmn shows the inputs apart.
     """
 
     def __init__(self, base_descriptors, base_mappings, base_rows, base_resources,
-                 donor_descriptors, donor_mappings, donor_rows, donor_resources):
+                 donor_descriptors, donor_mappings, donor_rows, donor_resources, base_lna_ports):
         self.base_resources = base_resources
+        self.lna = base_lna_ports
         self.donor_descriptors = donor_descriptors
         self.donor_mappings = donor_mappings
         self.donor_resources = donor_resources
@@ -496,26 +536,31 @@ class ResourceTranslator:
         best = None
         for combo in itertools.product(*options):
             paths = [self.paths(choice[2]) for choice in combo]
+            inputs = [set().union(*(self.lna.get(p, ()) for p in ps)) for ps in paths]
+            known = [all(p in self.lna for p in ps) for ps in paths]
             unseen = 0
             unseen_mid = 0
+            unknown_mid = 0
             clash = False
             for i, j in pairs:
-                if set(paths[i]) & set(paths[j]):
+                if set(paths[i]) & set(paths[j]) or inputs[i] & inputs[j]:
                     clash = True
                     break
                 count = sum(frozenset((p, q)) not in self.stock_pairs for p in paths[i] for q in paths[j])
                 unseen += count
                 if bands[i] not in LOW_BANDS and bands[j] not in LOW_BANDS:
                     unseen_mid += count
+                    if count and not (known[i] and known[j]):
+                        unknown_mid += count
             if clash:
                 continue
-            rank = (-unseen_mid, -(unseen + sum(c[1] for c in combo)), sum(c[0] for c in combo))
+            rank = (-unknown_mid, -unseen_mid, -(unseen + sum(c[1] for c in combo)), sum(c[0] for c in combo))
             if best is None or rank > best[0]:
                 best = (rank, [c[2] for c in combo])
         if best is None:
-            result = (None, "every choice repeats a sig_path between two bands")
+            result = (None, "every choice repeats a sig_path or an LNA input between two bands")
         elif best[0][0] < 0:
-            result = (None, f"{-best[0][0]} mid/high-band sig_path pairs the base card never routes together")
+            result = (None, f"{-best[0][0]} mid/high-band sig_path pairs neither routed by the base card nor in its cmn")
         else:
             result = (best[1], None)
         self.cache[key] = result
@@ -574,7 +619,8 @@ def main():
     _, donor_rows = route_fields(donor_raw)
     donor_resources = lte_resources(donor_raw)
     translator = ResourceTranslator(base_descriptors, base_mappings, base_rows, base_resources,
-                                    donor_descriptors, donor_mappings, donor_rows, donor_resources)
+                                    donor_descriptors, donor_mappings, donor_rows, donor_resources,
+                                    lna_ports(card_cmn(base)))
 
     # A sub-variant (RRC record) goes in only when every one of its donor rows matched and translated.
     targets = tuple(args.targets)

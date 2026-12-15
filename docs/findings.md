@@ -172,16 +172,17 @@ What the RF trace shows about devices matters here. On 0542, B3 RX 36/39/42/44 a
 - **Votes.** For every descriptor both cards route, base and donor resources with the same first/tail values and the same used slots are aligned slot by slot; each aligned pair is a vote "donor path → base path" for that band.
 - **Candidates.** For each component, every base resource of the same band and shape (RX count, TX count). When none agrees with the votes in every slot, a new resource with the top-voted paths (the donor's other values kept) is offered and appended to 5.31 if picked, with 5.32 updated.
 - **Row choice.** The combination with the fewest mid/high-band path pairs the base never routes together, then the fewest such pairs overall plus vote mismatches, then the most top-vote and first/tail matches. Paths of different bands in a row must not repeat.
-- **Acceptance.** A row is taken only when every path pair between two bands that are not low bands (< 1 GHz) is one the base's own rows show together, and every donor path has a base counterpart. Otherwise the sub-variant is left out and listed in summary.json; the rest is built.
+- **LNA inputs.** The base card's cmn names, for every sig_path, the devices along it (field 1.31 lists the paths, field 1.44 has one entry per path; type 13 is the transceiver, with device and port). Two bands in one row must not use the same transceiver LNA input. On 0542, B3 36 and B7 56 are both transceiver 70 port 8 (the RF trace's device 0), B8 63 is port 1; 0542's 8 mid/high-band LNA inputs form two groups of four, and none of its stock rows puts two bands on one input. Cards with wideband LNAs (0550, 0680) do share some (about one pair in ten), so this is 0542's own rule, read from its own cmn.
+- **Acceptance.** A row is taken when every donor path has a base counterpart and no LNA input is shared. A mid/high-band path pair the base never routes together is fine when the cmn knows the LNA inputs of both: the donor shows the pairing works on the same phone family, and the base cmn shows the inputs apart. Otherwise the sub-variant is left out and listed in summary.json; the rest is built.
 
 Checked on the 43 rows both cards carry with identical descriptors: 39 come out exactly as 0542 routes them, 3 differ only in using one TX where 0542 uses two, 1 cannot be translated.
 
-With base 0542 and donor 0550 (0552 gives the same file), the twelve targets with `--ul-ca` give 132 → 146 LTE combos: 28A-3A-1A (7 sub-variants), 28A-3A (4), 28A-1A (4), 8A-3C-1A (3); 14 records, 4 of them UL CA. It appends 7 descriptors, 7 mappings and one 5.31 entry, B28 DL-only on 0542's paths 73/74 (`[245,244,73,0,74,0,255…,135,31]`). EFS layout `f9d55cb8…`. Left out:
+With base 0542 and donor 0550 (0551 and 0552 give the same file), the twelve targets with `--ul-ca` give 132 → 155 LTE combos, 23 records (7 UL CA): 41C-28A-3A (3), 28A-7A-3A (3), 28A-7A-1A (3), 28A-3A-1A (9), 28A-3A (4), 28A-1A (4), 8A-7A-7A-3A-3A (1), 8A-3C-1A (3). It appends 11 descriptors, 16 mappings and two 5.31 entries: B28 DL-only on 0542's paths 73/74 and B1 4RX with TX28 in the donor's slot order. EFS layout `e60ad081…`. Left out:
 
 - B7 with four antennas (24 records, all of 28A-7A): the donor uses B7's third and fourth antenna paths, which 0542 does not have.
-- 8A-7A-7A-3A-3A, 7A-7A-3A-3A-1A, 7A-3C-1A, 28A-7A-3A, 28A-7A-1A (B7 2RX) and 41C-28A-3A, 41C-3A-1A: mid-band pairs 0542 never routes together. The donor's B3 has three receive chains per antenna and moves to the third when B7 takes one; 0542's B3 has two on its third and fourth antenna. Deciding these needs the sig_path → device table in cmn (fields 1.43 / 1.44, 201 entries each), not decoded yet.
+- 41C-3A-1A, and the 7A-7A-3A-3A-1A and 7A-3C-1A sub-variants with B7 at 2RX: every choice puts two bands on one LNA input.
 
-Donors 0850–0852 build more of the six (41C-28A-3A and 41C-3A-1A as well, 15 sub-variants), but their RF front end matches the phone's in 8 of 21 devices, against 19 for 0552.
+Donors 0850–0852 build more (42 records with the defaults, including 41C-3A-1A, 7A-3C-1A and 7A-7A-3A-3A-1A), but their RF front end matches the phone's in 8 of 21 devices, against 19 for 0552.
 
 None of these builds has been on the phone yet.
 
