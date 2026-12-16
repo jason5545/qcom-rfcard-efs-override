@@ -257,7 +257,7 @@ the same clash on the NR side: EN-DC rows with an LTE and an NR band on one rece
 
 `res_twca_routes.py` and `res_endc.py` now refuse a row where two bands hold one receiver unless the base card's own
 rows pair those two resources (`resource_receivers`). Base 0542 with every combo of the same 36 donors: 783 LTE CA,
-425 EN-DC; the twelve targets with the nine donors below: 184 / 199 (was 186 / 238). Not yet on the phone.
+425 EN-DC; the twelve targets with the nine donors above: 184 / 199 (was 186 / 238). Not yet on the phone.
 
 ## 4. Seeing why the modem rejects something: F3 and QSH trace
 
