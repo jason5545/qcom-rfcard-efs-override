@@ -697,9 +697,12 @@ loop devices that read back `4ddfc4d3…` and `8a09d47f…`, and the real links 
 handled in the script:
 
 - toybox `losetup` refuses backing paths of 64 bytes or more, but may still attach the device.
-- `losetup -f` can pick a loop device whose node ueventd has not created yet; nothing gets attached then. The
-  script picks an existing unused node, checks `backing_file` and size in sysfs, and makes its own node with
-  mknod instead of renaming the loop node.
+- `losetup -f` can pick a loop device whose node ueventd has not created yet; nothing gets attached then. And
+  at post-mount every existing loop device is already taken (48 on this phone: APEXes and fix-signal's), as the
+  first boot with the module showed: it skipped both links ("no loop device took …") and the phone came up on
+  the stock bytes. The script now uses a free existing node if there is one, otherwise has `losetup -f` allocate
+  a new device and makes its node from sysfs with mknod. Either way it checks `backing_file` and size in sysfs and
+  makes its own `sdXN_rfc` node instead of renaming the loop node.
 - The loop worker gets I/O errors on a backing file labelled `adb_data_file` or `shell_data_file`; `system_file`
   (what the module directory uses) works. The script relabels its copy.
 

@@ -21,20 +21,33 @@ BYNAME=${BYNAME:-/dev/block/bootdevice/by-name}   # override only to rehearse
 
 sha() { sha256sum "$1" | cut -d' ' -f1; }
 
-# Attach a file to an unused, already existing /dev/block/loopN and print N. `losetup -f` can pick a
-# device whose node ueventd has not made yet, and then nothing is attached (seen 2026-12-17).
+# Attach a file to an unused loop device and print its number. At post-mount every existing loop
+# device is taken (APEXes, fix-signal-oneplus13), so a new one usually has to be allocated: `losetup -f`
+# asks loop-control for one, and its node may not exist yet, so make it from sysfs when ueventd has
+# not (seen 2026-12-17). The attachment is checked through sysfs before it is used.
+try_loop() {   # try_loop <n> <file> <size>
+  n=$1
+  [ -e /sys/block/loop$n ] || return 1
+  [ -b /dev/block/loop$n ] || { mknod /dev/block/loop$n b $(tr ':' ' ' < /sys/block/loop$n/dev) && chcon u:object_r:loop_device:s0 /dev/block/loop$n; } || return 1
+  [ "$(cat /sys/block/loop$n/size)" = 0 ] && [ ! -e /sys/block/loop$n/loop/backing_file ] || return 1
+  losetup /dev/block/loop$n "$2" 2>/dev/null || return 1
+  if [ "$(cat /sys/block/loop$n/loop/backing_file 2>/dev/null)" = "$2" ] && \
+     [ "$(($(cat /sys/block/loop$n/size) * 512))" = "$3" ]; then
+    return 0
+  fi
+  losetup -d /dev/block/loop$n 2>/dev/null
+  return 1
+}
 attach() {
   size=$(stat -c %s "$1")
-  for n in $(seq 0 127); do
-    [ -b /dev/block/loop$n ] && [ -e /sys/block/loop$n ] || continue
-    [ "$(cat /sys/block/loop$n/size)" = 0 ] || continue
-    [ -e /sys/block/loop$n/loop/backing_file ] && continue
-    losetup /dev/block/loop$n "$1" 2>/dev/null || continue
-    if [ "$(cat /sys/block/loop$n/loop/backing_file 2>/dev/null)" = "$1" ] && \
-       [ "$(($(cat /sys/block/loop$n/size) * 512))" = "$size" ]; then
-      echo $n; return 0
-    fi
-    losetup -d /dev/block/loop$n 2>/dev/null
+  for n in $(seq 0 255); do
+    [ -b /dev/block/loop$n ] && try_loop $n "$1" $size && { echo $n; return 0; }
+  done
+  for i in 1 2 3; do
+    free="$(losetup -f 2>/dev/null)"; free="${free##*loop}"
+    case "$free" in ''|*[!0-9]*) sleep 0.2; continue;; esac
+    j=0; while [ ! -e /sys/block/loop$free ] && [ $j -lt 10 ]; do sleep 0.1; j=$((j + 1)); done
+    try_loop $free "$1" $size && { echo $free; return 0; }
   done
   return 1
 }
