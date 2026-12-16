@@ -267,6 +267,20 @@ def upper_bound(keys, key):
     return lo
 
 
+NO_ENDC = "the base card has no EN-DC combos"
+NO_DONOR_ENDC = "the donor card has no EN-DC combos"
+
+
+def has_endc(raw):
+    """Whether a RES has an EN-DC table (RRC field 7.9): some cards have LTE CA but no EN-DC at all."""
+    return any(e[0] == 9 for e in protobuf_fields(field(protobuf_fields(raw), 7)[6]))
+
+
+def endc_count(raw):
+    """EN-DC records of a RES, 0 for a card without an EN-DC table."""
+    return next((e[6] for e in protobuf_fields(field(protobuf_fields(raw), 7)[6]) if e[0] == 9), 0)
+
+
 class Rrc:
     """The EN-DC part of RES field 7."""
 
@@ -577,7 +591,12 @@ ALREADY_THERE = "lowered to a sub-variant that is already there"
 def add_endc(raw, stock_raw, donor_raw, cmn_raw, lte_bands=DEFAULT_LTE_BANDS, nr_bands=DEFAULT_NR_BANDS, lower=False):
     """The RES [raw] (the base card, possibly with LTE combos added) with the donor's EN-DC combos of the given
     bands that the base lacks. [stock_raw] is the base card as shipped: votes, stock pairs and switch states are
-    learned from it. Returns (new raw, report)."""
+    learned from it. Returns (new raw, report). Raises ValueError (NO_ENDC / NO_DONOR_ENDC) when either card has no
+    EN-DC table: nothing is added to a card that has none."""
+    if not has_endc(raw):
+        raise ValueError(NO_ENDC)
+    if not has_endc(donor_raw):
+        raise ValueError(NO_DONOR_ENDC)
     card = Card(raw)
     stock = Card(stock_raw)
     donor = Card(donor_raw)
@@ -688,8 +707,47 @@ def add_endc(raw, stock_raw, donor_raw, cmn_raw, lte_bands=DEFAULT_LTE_BANDS, nr
             lookup[key][item] = len(table) - 1
         return lookup[key][item]
 
+    # The modem matches an EN-DC record to its route row by the descriptors, so a second row with the same ones would
+    # make that match ambiguous. When the base card already has a row for them, or an earlier record here added one,
+    # the record takes that row, as an LTE donor's does (res_twca_routes.py: the first one's row stays).
+    # Some cards hold two rows with the same descriptors but for byte 11; no stock record uses such a pair (one in
+    # some 37,000 on the OnePlus 15 and 15R), so a record for those descriptors is left out rather than made ambiguous.
+    sig_rows = {}
+    sig_count = collections.Counter()
+    row_resources = {}
+    for number in ENDC_FIELDS:
+        for row in card.rows.get(number, []):
+            comps = card.components(row)
+            key = (number, tuple(sorted(descriptor_signature(c["descriptor"]) for c in comps)))
+            sig_rows.setdefault(key, row)
+            sig_count[key] += 1
+            row_resources.setdefault(tuple(row), None if any(c["contiguous"] for c in comps) else [c["resources"][0] for c in comps])
+    kept = []
+    for plan in planned:
+        key = (plan["field"], tuple(sorted(descriptor_signature(d) for d in plan["descriptors"])))
+        if sig_count[key] > 1:
+            dropped.append({"target": plan["target"], "donor_record_index": plan["donor_record_index"],
+                            "expression": plan["expression"],
+                            "reason": f"the base card has {sig_count[key]} route rows for these descriptors"})
+            continue
+        if key in sig_rows:
+            resources = row_resources[tuple(sig_rows[key])]
+            if resources is None:
+                dropped.append({"target": plan["target"], "donor_record_index": plan["donor_record_index"],
+                                "expression": plan["expression"],
+                                "reason": "the base card routes these descriptors as contiguous NR"})
+                continue
+            plan["row"] = sig_rows[key]
+            plan["resources"] = resources
+        kept.append(plan)
+    planned = kept
+    if not planned:
+        return raw, report
+
     appended = collections.defaultdict(list)
     for plan in planned:
+        if "row" in plan:
+            continue
         route_ids = []
         for d, tech, values in zip(plan["descriptors"], plan["techs"], plan["resources"]):
             b = index_of(r61, 61, values) if tech == NR_TECH else index_of(r31, 31, values)
@@ -700,8 +758,9 @@ def add_endc(raw, stock_raw, donor_raw, cmn_raw, lte_bands=DEFAULT_LTE_BANDS, nr
             route_ids.append(lookup["m"][mkey])
         row = route_ids + [plan["terminator"]]
         plan["row"] = row
-        if row not in appended.get(plan["field"], []) and row not in card.rows.get(plan["field"], []):
-            appended[plan["field"]].append(row)
+        appended[plan["field"]].append(row)
+        sig_rows[(plan["field"], tuple(sorted(descriptor_signature(d) for d in plan["descriptors"])))] = row
+        row_resources[tuple(row)] = list(plan["resources"])
 
     final_rows = {number: list(table) for number, table in card.rows.items()}
     for number in ENDC_FIELDS:
@@ -857,11 +916,16 @@ def add_endc(raw, stock_raw, donor_raw, cmn_raw, lte_bands=DEFAULT_LTE_BANDS, nr
     return new_raw, report
 
 
-def merge_endc_reports(reports):
-    """add_endc's reports of several donors, in the order they ran, as one; a single report is returned as it is."""
-    if len(reports) == 1:
+def merge_endc_reports(reports, endc_before=0):
+    """add_endc's reports of several donors, in the order they ran, as one; a single report is returned as it is.
+    A donor whose EN-DC step failed carries {"skipped": why}; when none ran, [endc_before] is the base card's count."""
+    if len(reports) == 1 and "skipped" not in reports[0][1]:
         return reports[0][1]
     ran = [(card_id, report) for card_id, report in reports if "skipped" not in report]
+    if not ran:
+        return {"endc_before": endc_before, "endc_added": 0, "endc_after": endc_before, "targets": {},
+                "dropped_records": [], "lowered_records": 0, "added_by_donor": {},
+                "skipped_donors": {card_id: report["skipped"] for card_id, report in reports}}
     first = ran[0][1]
     last = next((report for _, report in reversed(ran) if report["endc_added"]), first)
     targets = collections.OrderedDict()

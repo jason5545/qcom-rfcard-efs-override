@@ -26,6 +26,7 @@ Roosted noticed the same on the OnePlus 15: many missing combos don't look delib
 ## Status
 
 - Tested on one phone, one firmware build, one RF card (0542). Other devices may differ.
+- The build has also been run offline, without writing anything, on the OnePlus 15 (61 cards) and OnePlus 15R / Ace 6T (20 cards) firmware, each card in turn as the base: every build passes its checks. OnePlus 16 (SM8975) uses a new RF card format these tools do not read.
 - Proven: the modem loads the EFS pair, accepts a modified res, and **advertises** the new combos.
 - **Not yet proven:** that the network actually schedules them.
 - The route-table extension in `res_twca_routes.py` is a structural inference (section 3 of the findings). Its routes come from donor cards with a slightly different RF front-end, translated to the base card's own resources.

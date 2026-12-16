@@ -36,7 +36,7 @@ import struct
 import zlib
 from pathlib import Path
 
-from res_endc import merge_endc_reports, DEFAULT_LTE_BANDS, DEFAULT_NR_BANDS, add_endc
+from res_endc import merge_endc_reports, DEFAULT_LTE_BANDS, DEFAULT_NR_BANDS, add_endc, endc_count
 from res_cht5cc import (
     components, encode_varint, lte_expression, protobuf_fields, read_card,
     read_varint, replace_fields, simple_lte,
@@ -535,29 +535,53 @@ class ResourceTranslator:
                 for a, b in (self.donor_mappings[route_id] for route_id in donor_row[:-1])]
 
     def search(self, bands, options):
-        """The best combination of one option per component: (rank, resources), or None when every one clashes."""
-        pairs = [(i, j) for i, j in itertools.combinations(range(len(bands)), 2) if bands[i] != bands[j]]
-        best = None
-        for combo in itertools.product(*options):
-            paths = [self.paths(choice[2]) for choice in combo]
-            inputs = [set().union(*(self.lna.get(p, ()) for p in ps)) for ps in paths]
-            unseen = 0
-            unseen_mid = 0
-            clash = False
-            for i, j in pairs:
-                if set(paths[i]) & set(paths[j]) or inputs[i] & inputs[j]:
-                    clash = True
-                    break
-                count = sum(frozenset((p, q)) not in self.stock_pairs for p in paths[i] for q in paths[j])
-                unseen += count
-                if bands[i] not in LOW_BANDS and bands[j] not in LOW_BANDS:
-                    unseen_mid += count
-            if clash:
-                continue
-            rank = (-unseen_mid, -(unseen + sum(c[1] for c in combo)), sum(c[0] for c in combo))
-            if best is None or rank > best[0]:
-                best = (rank, [c[2] for c in combo])
-        return best
+        """The best combination of one option per component: (rank, resources), or None when every one clashes.
+
+        Depth first in itertools.product order. A pick that clashes with an earlier one is not followed, and a branch
+        whose best reachable rank is not strictly better than the best so far is cut: unseen pairs and mismatches
+        only grow with depth, and a later combination wins only when strictly better. Same result as trying every
+        combination, without the millions of them the big cards (2,000 LTE combos) would take.
+        """
+        n = len(options)
+        paths = [[set(self.paths(c[2])) for c in opts] for opts in options]
+        inputs = [[set().union(*(self.lna.get(p, ()) for p in ps)) for ps in level] for level in paths]
+        max_score = [0] * (n + 1)
+        for d in range(n - 1, -1, -1):
+            max_score[d] = max_score[d + 1] + max((c[0] for c in options[d]), default=0)
+        ordered = [[self.paths(c[2]) for c in opts] for opts in options]
+        best = [None]
+        chosen = [0] * n
+
+        def visit(depth, unseen_mid, unseen, mismatches, score):
+            if depth == n:
+                rank = (-unseen_mid, -(unseen + mismatches), score)
+                if best[0] is None or rank > best[0][0]:
+                    best[0] = (rank, [options[d][chosen[d]][2] for d in range(n)])
+                return
+            for k, choice in enumerate(options[depth]):
+                add = add_mid = 0
+                clash = False
+                for i in range(depth):
+                    if bands[i] == bands[depth]:
+                        continue
+                    left = chosen[i]
+                    if paths[i][left] & paths[depth][k] or inputs[i][left] & inputs[depth][k]:
+                        clash = True
+                        break
+                    count = sum(frozenset((p, q)) not in self.stock_pairs for p in ordered[i][left] for q in ordered[depth][k])
+                    add += count
+                    if bands[i] not in LOW_BANDS and bands[depth] not in LOW_BANDS:
+                        add_mid += count
+                if clash:
+                    continue
+                mid, total, mis, sc = unseen_mid + add_mid, unseen + add, mismatches + choice[1], score + choice[0]
+                if best[0] is not None and (-mid, -(total + mis), sc + max_score[depth + 1]) <= best[0][0]:
+                    continue
+                chosen[depth] = k
+                visit(depth + 1, mid, total, mis, sc)
+
+        visit(0, 0, 0, 0, 0)
+        return best[0]
 
     def translate(self, donor_row):
         """(resources per component, None) or (None, reason)."""
@@ -1021,16 +1045,15 @@ def main():
     endc_report = None
     if args.endc:
         reports = []
-        for position, (card_id, donor_raw) in enumerate(donors):
+        for card_id, donor_raw in donors:
             try:
                 new_raw, report = add_endc(new_raw, base_raw, donor_raw, card_cmn(base),
                                            tuple(args.endc_lte_bands), tuple(args.endc_nr_bands), args.lower_mimo)
             except ValueError as error:
-                if position == 0:
-                    raise
+                # Only that donor's EN-DC combos are left out: new_raw is kept as it was before it.
                 report = {"endc_added": 0, "skipped": str(error)}
             reports.append((card_id, report))
-        endc_report = merge_endc_reports(reports)
+        endc_report = merge_endc_reports(reports, endc_count(base_raw))
         if rrc_records(new_raw) != records:
             raise SystemExit("EN-DC step changed the LTE records")
         dat = build_dat(new_raw, base["dat"][1])
