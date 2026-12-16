@@ -371,6 +371,47 @@ the twelve targets with the nine donors 184 / 199 → 184 / 223, every combo wit
 the 36 donors RFCard Studio merges 783 / 425 → 783 / 500 (EFS `3df681d9…`; none of its rows puts two bands on one PLL,
 and its transmit use is that of the stock rows). The Kotlin port builds the same bytes.
 
+### B28 sub-bands (28A / 28B) are defined in cmn, and 0542 has none (2026-12-16)
+
+The international cards split B28 and n28 into two sub-bands; the China card does not. The split is in the cmn's
+top-level field 2, which is byte for byte the same on 0550 and 0850 (1,075 bytes). On 0542 that field is 405 bytes
+and holds only fields 9 and 10.
+
+- **2.3 / 2.5** list the split bands: LTE band 27 (B28; in this numbering 0 is B1 and 2 is B3, the same band field 1.43 gives B28's paths) with
+  sub-bands 0 and 1, and NR band 13 (n28) with sub-bands 0 and 1.
+- **2.6** gives each sub-band's range in kHz. UL: sub-band 0 is 703,000–733,000 and sub-band 1 is 718,000–748,000.
+  DL: 758,000–788,000 and 773,000–803,000. The two overlap by 15 MHz.
+- **2.4** gives the EARFCN where a carrier switches from sub-band 0 to 1, in seven entries per direction (field 5 =
+  0–6). DL: sub-band 0 runs up to 9374, 9374, 9384, 9409, 9434, 9459, 9459, and sub-band 1 starts one above. UL is the
+  same offset from 27210. Field 5 looks like the LTE bandwidth index (1.4, 3, 5, 10, 15, 20 MHz): entry 5's 9460 is
+  783 MHz, the lowest centre at which a 20 MHz carrier fits in sub-band 1 (773–803). That is an inference.
+
+Each band entry of a sig_path in cmn field 1.43 carries the sub-band in its field 3. On all three cards it is 4 on
+every band except B28 and n28. On 0550 and 0850 it is 0 or 1 on the B28 / n28 paths. On 0542 it is 4 on B28's paths
+too, so 4 reads as "not split" (inference).
+
+| Card | Sub-band 0 (LTE) | Sub-band 1 (LTE) |
+|---|---|---|
+| 0550 | RX 119/120, TX 123; also 287/288, TX 291 | RX 121/122, TX 124; also 289/290, TX 292 |
+| 0850 | RX 76/77, TX 78; also 538/539 | RX 298/299, TX 300; also 541/542 |
+| 0542 | RX 73/74, TX 77, all marked 4 | none |
+
+A sub-band 0 path and its sub-band 1 twin run through the same LNA and PA (cmn field 1.44). Only the state of
+antenna switch 51 differs (0550: 0x06 / 0x01; 0850: 0x06 / 0x05), plus the PA and LNA settings. So the switch
+probably picks the filter. 0542's RX 73 has the same chain as 0850's sub-band 0 path 76: switch 51 at 0x06, LNA 69
+setting 01. So 0542 runs all of B28 on what the other cards use as sub-band 0.
+
+The RES never names a sub-band 1 path. In 5.31 and 5.61, 0550 uses only 119, 120, 123 and 125, and 0850 only 76, 77,
+78 and 79. The modem presumably moves to the twin by EARFCN from field 2 (inference; not traced).
+
+Taiwan's B28 carriers (telecom-watch `TaiwanSpectrum`, from the public allocation table) are FET 9310 (20 MHz,
+758–778 MHz), FET 9435 (5 MHz, 778–783 MHz) and TWM 9560 (20 MHz, 783–803 MHz). By 0550's table, 9310 is sub-band 0,
+9560 is sub-band 1, and 9435 is sub-band 1 if entry 2 is 5 MHz. On 2026-12-15 the phone's station records held
+9310 on 13 sites and 9435 on 2 sites, and no 9560 (the TWM SIM was on SA). TWM's 9560 lies outside 0542's only B28
+filter (sub-band 0's 758–788), so it is probably not usable on this phone at all; this has not been tried. Giving
+0542 a split would be a cmn change, not a RES one: field 2, new sig_paths in 1.31 / 1.43 / 1.44, and a switch state
+for the second filter that 0542's hardware may not have.
+
 ## 4. Seeing why the modem rejects something: F3 and QSH trace
 
 - The modem image ships its QShrink4 string database at `image/pakala/qdsp6m.qdb` in `modem.img`. It is a 64-byte header with magic `\x7fQDB`, followed by zlib-compressed text. `<Content>` maps F3 (0x99) hashes and `<MtraceContent>` maps QSH trace (0x9D) hashes. fgsect/scat's `load_qsr4_hash` documents the format.
