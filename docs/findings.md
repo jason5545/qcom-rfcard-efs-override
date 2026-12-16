@@ -534,6 +534,30 @@ With the twins of 0542 + 0850 (73→218, 74→219, 77→220, 79→221), ten item
 `efs_rw.py` only writes `/rfc/` and would need these paths added. This is factory calibration, so the read-back
 copies kept off the phone are the only way back.
 
+**On the phone (2026-12-16 20:28 and 20:33, with F3): the modem never read the new calibration.** All ten items
+and the sub-band cmn + res were written and read back, the modem restarted, and it crash-looped with the same
+`Rx cal data is NULL … 100da00`. Writing back the phone's own files between crashes restored service both times. The
+F3 / QSH capture (`f3cap.py … --restart-at 5 --qsh`) shows:
+
+- `rfc_cmw.cpp: get_sub_band_sig_path_from_split_band_mapping - sig_path 73 sub_band_type 1 sub_band_sig_path 218`
+  (and 74 → 219). `rf_srgl: rfm_srgl_identify_rfc_sub_band_lte` gives rx subband 0 at DL 9459 and 1 at 9659, so the
+  split works as cmn field 2 and 1.42 describe.
+- NVMGR's calibration lookup is keyed `sig_path, rfm_device, pll_id, ant_switch_path, ndr_state` and `tech, band,
+  subBand, trxDev` (nv_tree_api.cpp:4555/4556; the decoder drops the arguments, which are 2-byte values). So the
+  tree levels are 0x18 sig_path, 0x17 rfm_device, 0x1b pll_id, 0x19 ant_switch_path, 0x14 tech, 0x15 band and
+  0x16 subBand.
+- NVMGR logs `Reading NV item 29620 … Reading Tree NV with 184 nodes` at every start. 184 is 1,208 mod 256, the
+  stock file's count, and every other item matches its stock count the same way. The modified files (29620: 1,228,
+  which would log 204) were in EFS, read back, and synced.
+- So the cmn came from EFS and took effect on a modem restart, but the RF calibration trees did not. They come from
+  somewhere else. The reads go through `mcfg_ddr_map_get_record`, which logs `item not found` only for items absent
+  from that map, so a DDR copy of the rfnv items, kept across a modem restart, is the likely source (inference).
+  `/nv/item_store/rfnv/rfnv.bl` holds just `/nv/item_files/rfnv/` (and `rfc.bl` holds `/rfc/`).
+
+Next: check this without a crash. Write a modified calibration item with the stock cmn (no path 218, so nothing
+asks for it), restart the modem, and see which node count NVMGR logs. If it is still the stock count, do the same
+across a full phone reboot.
+
 ## 4. Seeing why the modem rejects something: F3 and QSH trace
 
 - The modem image ships its QShrink4 string database at `image/pakala/qdsp6m.qdb` in `modem.img`. It is a 64-byte header with magic `\x7fQDB`, followed by zlib-compressed text. `<Content>` maps F3 (0x99) hashes and `<MtraceContent>` maps QSH trace (0x9D) hashes. fgsect/scat's `load_qsr4_hash` documents the format.
