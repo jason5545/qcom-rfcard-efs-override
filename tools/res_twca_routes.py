@@ -57,7 +57,11 @@ TARGETS = (
     "8A-3C-1A",
 )
 TABLE_FOR_COMPONENTS = {1: 36, 2: 38, 3: 40, 4: 42, 5: 44}
-MIMO = {(1, 2): 0x12, (1, 3): 0x22, (3, 6): 0x12, (3, 8): 0x22}
+# (DL class, DL antennas) -> MIMO byte. Class A, C, D and E (one to four contiguous carriers) at 2 or 4 layers; the
+# donors route class D and E on 60 / 80 MHz descriptors. Class B (two carriers apart in one band) is left out: the
+# donors route it sometimes as class C, sometimes as two class A carriers, and often neither.
+MIMO = {(1, 2): 0x12, (1, 3): 0x22, (3, 6): 0x12, (3, 8): 0x22,
+        (4, 12): 0x12, (4, 15): 0x22, (5, 20): 0x12, (5, 24): 0x22}
 ROUTE_FIELDS = [
     "target", "donor_record_index", "expression", "donor_field", "donor_row",
     "final_row", "route_status", "component", "donor_route_id", "donor_pair",
@@ -269,7 +273,26 @@ def combo_keys(raw):
     return keys
 
 
-def match_targets(raw, targets, ul_ca=False):
+def tx_variant_rows(number, hits, descriptors, mappings, rows):
+    """The hits of one record when they differ only in byte 11 of their 12-byte descriptors, component by component;
+    else None. The donor keeps such rows side by side (01 and 02) and the record names none of them, so all go in."""
+    if len(hits) < 2:
+        return None
+    def key(row_index):
+        out = []
+        for route_id in rows[number][row_index][:-1]:
+            descriptor = descriptors[mappings[route_id][0]]
+            if len(descriptor) != 12:
+                return None
+            out.append(descriptor[:11] + b"\0")
+        return out
+    first = key(hits[0])
+    if first is None or any(key(hit) != first for hit in hits):
+        return None
+    return list(hits)
+
+
+def match_targets(raw, targets, ul_ca=False, tx_variants=False):
     descriptors, mappings, rows, index = route_index(raw)
     matches = []
     for record_index, record in enumerate(rrc_records(raw)):
@@ -300,6 +323,18 @@ def match_targets(raw, targets, ul_ca=False):
                         "target": target, "record": record, "record_index": record_index,
                         "expression": expression, "field": number, "signature": signature,
                         "status": "ul_ca", "hits": ul_hits, "donor_row": hit, "ul_ca_part": part,
+                        "donor_descriptors": descriptors, "donor_mappings": mappings, "donor_rows": rows,
+                    })
+                continue
+        # --targets all: rows that differ only in byte 11 go in together.
+        if tx_variants and status == "multiple":
+            tx_hits = tx_variant_rows(number, hits, descriptors, mappings, rows)
+            if tx_hits is not None:
+                for hit in tx_hits:
+                    matches.append({
+                        "target": target, "record": record, "record_index": record_index,
+                        "expression": expression, "field": number, "signature": signature,
+                        "status": "tx_variants", "hits": tx_hits, "donor_row": hit,
                         "donor_descriptors": descriptors, "donor_mappings": mappings, "donor_rows": rows,
                     })
                 continue
@@ -707,7 +742,8 @@ def with_base_qam(record, indexes):
     return bytes(out)
 
 
-def plan_donor(card_id, donor_raw, targets, ul_ca, lower_mimo, base_records, taken, qam, make_translator):
+def plan_donor(card_id, donor_raw, targets, ul_ca, lower_mimo, base_records, taken, qam, make_translator,
+               tx_variants=False):
     """One donor's sub-variants the base card can route and [taken] (base and earlier donors' records) lacks.
 
     Returns (planned matches, every match, record -> (match, reason) for those left out).
@@ -717,7 +753,7 @@ def plan_donor(card_id, donor_raw, targets, ul_ca, lower_mimo, base_records, tak
     donor_resources = lte_resources(donor_raw)
     translator = make_translator(donor_descriptors, donor_mappings, donor_rows, donor_resources)
     donor_record_set = {with_base_qam(record, qam) for record in rrc_records(donor_raw)}
-    all_matches = match_targets(donor_raw, targets, ul_ca=ul_ca)
+    all_matches = match_targets(donor_raw, targets, ul_ca=ul_ca, tx_variants=tx_variants)
     dropped = collections.OrderedDict()
     lowered_records = set()
     for match in all_matches:
@@ -729,7 +765,7 @@ def plan_donor(card_id, donor_raw, targets, ul_ca, lower_mimo, base_records, tak
             dropped.setdefault(match["donor_record"], (match, "the base card has no UL QAM index for its UL class"))
             continue
         match["record"] = record
-        if match["status"] not in ("unique", "ul_ca"):
+        if match["status"] not in ("unique", "ul_ca", "tx_variants"):
             dropped.setdefault(record, (match, f"{match['status']} {match['hits']}"))
             continue
         if record in base_records:
@@ -848,7 +884,8 @@ def main():
     for card_id, donor_raw in donors:
         planned, donor_matches, donor_dropped = plan_donor(
             card_id, donor_raw, targets, args.ul_ca, args.lower_mimo, base_set, taken, qam,
-            lambda *tables: ResourceTranslator(base_descriptors, base_mappings, base_rows, base_resources, *tables, base_lna))
+            lambda *tables: ResourceTranslator(base_descriptors, base_mappings, base_rows, base_resources, *tables, base_lna),
+            tx_variants=every)
         all_matches += donor_matches
         matches += planned
         taken |= {m["record"] for m in planned}
