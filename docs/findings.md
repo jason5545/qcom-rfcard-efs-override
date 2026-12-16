@@ -654,6 +654,39 @@ then restart the modem. The dynamic restore will supply the seven modified files
 three static-only files come from EFS. Rollback is the original dynamic image, the ten stock RFNV files and the
 stock cmn/res. No phone was accessed during this offline research.
 
+**On the phone (2026-12-16 22:00): the partition cannot be written from Android.** Root `dd` to `oplusdycnvbk`
+fails with `Operation not permitted`; dmesg says `baseband_guard: deny write to protected partition dev=8:87`. The
+phone's kernel has the Baseband-guard LSM, which stops processes that run as su/ksu from writing modem-side
+partitions. Reading is allowed. Nothing was written.
+
+**Who drives the restore (2026-12-17, read-only).** No Android service asks for it. In F3 the modem's own MCFG task
+does it at every start: `oem_mcfg_sha.c: mcfg_auth_verify_hash() hash matches!!`, `Update Nv file from rf_id …`,
+`oem_modem_cfg_process nv restore success`, and only later `Revision hasn't changed, don't nvbackup`. The Android
+side only serves the bytes: `/vendor/bin/rmt_storage` (domain `vendor_rmt_storage`) holds the partitions open and
+its strings map `/oem/nvbk/dynamic` → `oplusdycnvbk`, `/oem/nvbk/static` → `oplusstanvbk`, `/oem/nvbk/miscinfo`.
+It opens them through `/dev/block/bootdevice/by-name/<name>`.
+
+That is the lever, and it is already in use on this phone. The public KernelSU module
+[K58/fix-signal-oneplus13](https://github.com/K58/fix-signal-oneplus13) (v4.1, post-fs-data, credit rapperskull)
+copies its own `nvbk/oplusstanvbk.img` (1,110,016 B), attaches it to a loop device, renames that to
+`/dev/block/sdf8_mod`, sets `vendor_custom_ab_block_device`, and points
+`/dev/block/bootdevice/by-name/oplusstanvbk_a` at it before `rmt_storage` starts. `rmt_storage` has `sdf8_mod` open
+(and the real `sdf7` for dynamic). No partition is written, so Baseband-guard does not apply. `/dev/block/by-name/`
+(a different directory) still points at the real `sdf8`, which is what the earlier copies read.
+
+- **The static image the modem reads is the module's, not the partition.** It has 4 sub-files (RF 0xff, 1, 2, 3) and
+  every SHA-256 verifies. The phone uses **RF 3**: the EFS files 29623, 30007 and 30011 are byte-identical to RF 3's
+  records there. So the static restore does overwrite these three files at boot; the earlier "static copies differ
+  from EFS" compared against the real partition.
+- In static, 29623 and 30007 are kind 0x01 records, `<u32 total><01 09 03 10><u16 item><u16 data_len><data>`
+  (12-byte header). 30011 is 0xF3 like the dynamic ones. The twin versions are all smaller than stock (57,213 /
+  24,292 / 107,921 vs 58,450 / 25,853 / 110,192), so they fit RF 3's sectors.
+
+So the app-only route is: build a patched dynamic image (done, `4ddfc4d3…`) and a patched copy of the module's
+static image (RF 3 sub-file; `oem_nvbk_patch.py` needs kind 0x01 support), serve both through loop devices from a
+post-fs-data module, and reboot. The modem then restores the twin calibration itself. Removing the module serves
+the stock bytes again on the next boot. Nothing has been built or installed for this yet.
+
 ## 4. Seeing why the modem rejects something: F3 and QSH trace
 
 - The modem image ships its QShrink4 string database at `image/pakala/qdsp6m.qdb` in `modem.img`. It is a 64-byte header with magic `\x7fQDB`, followed by zlib-compressed text. `<Content>` maps F3 (0x99) hashes and `<MtraceContent>` maps QSH trace (0x9D) hashes. fgsect/scat's `load_qsr4_hash` documents the format.
