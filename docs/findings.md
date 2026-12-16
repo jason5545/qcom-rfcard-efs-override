@@ -491,7 +491,21 @@ With base 0542:
     2.4 / 2.6 entry belongs to which band is not written anywhere.
   - The other 16 cards define no sub-bands.
 
-Not on the phone yet.
+**On the phone (2026-12-16 20:12): the modem crash-looped on missing calibration.** The build went on top of
+the RES the phone was running (RFCard Studio 1.2.5, `3df681d9…`), giving res `59dd15d1…` and cmn `e58852d5…`. Ten
+seconds after the modem started, it crashed three times in 30 s with:
+
+    rflte_dm_rx.c:10421: Please recalibrate for Band 28 or use Ref QCN.
+    Rx cal data is NULL for [ant_path(31:24)|sig_path(23:8)|rfm_dev(7:0)] 100da00
+
+That is ant_path 1, sig_path 0xda = 218 (73's twin), rfm_dev 0. RX calibration is kept per sig_path, and a new
+path has none. The modem did reach the twin, from LTE, without any B28 record in RES: FET's 9435 (5 MHz) was the
+serving cell, and it falls in sub-band 1 by the 2.4 switch points. So LTE moves to the twin through cmn alone (1.42
+and 2.4); that is inferred from the crash, not traced.
+
+Writing back the phone's own pair (`phone-before/`) between crashes and restarting the modem brought both SIMs back
+(TWM on SA, FET on B28 9435). To get further, the twins need calibration data. Where the cal is kept, and whether
+73's can be given to 218, is not known yet.
 
 ## 4. Seeing why the modem rejects something: F3 and QSH trace
 
@@ -516,6 +530,7 @@ Not on the phone yet.
 
 - The EFS2 sync status (`SYNC_GET_STATUS`) always answered 0 on this modem. Confirm the flush with the kernel's `rmt_storage … Done Write … /boot/modem_fs1|2` line instead. `tools/efs_rw.py` does this.
 - Early after boot, the diag channel carries a lot of unsolicited traffic (opcode 0x9E), which can make QCSuper match the wrong response. Retry if a first EFS call fails.
+- A QSH-trace arm left on floods the channel with 0x9D packets (85,000 in 4 s on 2026-12-16, left armed from an earlier capture that day), and then every EFS write of the res fails with `unmatched response`. `f3cap.py --qsh-off` disarms it; check with a short count of incoming opcodes before writing.
 
 ## SM8975
 
