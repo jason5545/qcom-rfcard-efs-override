@@ -39,7 +39,7 @@ import zlib
 from pathlib import Path
 
 import rf_descriptor as rd
-from res_endc import merge_endc_reports, DEFAULT_LTE_BANDS, DEFAULT_NR_BANDS, add_endc, endc_count
+from res_endc import merge_endc_reports, DEFAULT_LTE_BANDS, DEFAULT_NR_BANDS, add_endc, endc_count, resource_receivers
 from res_cht5cc import (
     components, encode_varint, lte_expression, protobuf_fields, read_card,
     read_varint, replace_fields, simple_lte,
@@ -425,6 +425,7 @@ def resource_paths(values):
     return [value for value in values[2:14:2] if value != 255]
 
 
+
 def resource_shape(values):
     """(RX paths, TX paths)."""
     return sum(v != 255 for v in values[2:10:2]), sum(v != 255 for v in values[10:14:2])
@@ -503,7 +504,7 @@ class ResourceTranslator:
     The row takes the combination that, in order: has the fewest mid/high-band path pairs the base never shows in one
     row; has the fewest such pairs overall plus vote mismatches; matches the most top votes and first/tail values.
     Paths of different bands in one row must not repeat, nor share an LNA input of the base card's cmn
-    ([lna_ports]). A row is accepted only when every path pair between two bands that are not low bands is one the
+    ([lna_ports]), nor hold one receiver ([resource_receivers]) unless the base's own rows pair those two resources. A row is accepted only when every path pair between two bands that are not low bands is one the
     base card's own rows show together. Separate LNA inputs alone are not enough: on 0542, sig_paths 35 and 150 run
     through the same devices, yet the stock rows use 150 (and 147 for B1) only next to a high band (B41), and the
     donor does the same next to B7. A build that took a B7 + B3 pairing on LNA inputs alone picked 35, and FET's
@@ -538,6 +539,8 @@ class ResourceTranslator:
             for band in sorted(base_bands[b]):
                 self.candidates[(band,) + resource_shape(base_resources[b])].append(b)
         self.stock_pairs = set()
+        # Resource pairs that hold a receiver together on two bands of one base row (resource_receivers); none on 0542.
+        self.shared_receivers = set()
         for table in base_rows.values():
             for row in table:
                 parts = [(descriptor_band(base_descriptors[base_mappings[r][0]]),
@@ -545,6 +548,13 @@ class ResourceTranslator:
                 for (band1, paths1), (band2, paths2) in itertools.combinations(parts, 2):
                     if band1 != band2:
                         self.stock_pairs.update(frozenset((p, q)) for p in paths1 for q in paths2)
+                for r1, r2 in itertools.combinations(row[:-1], 2):
+                    a, b = base_mappings[r1], base_mappings[r2]
+                    if descriptor_band(base_descriptors[a[0]]) == descriptor_band(base_descriptors[b[0]]):
+                        continue
+                    v1, v2 = tuple(base_resources[a[1]]), tuple(base_resources[b[1]])
+                    if resource_receivers(v1) & resource_receivers(v2):
+                        self.shared_receivers.update({(v1, v2), (v2, v1)})
         # The value that follows a sig_path in the base card's own resources (always 0 on 0542; the donors use 1 and 2).
         counts = collections.defaultdict(collections.Counter)
         for values in base_resources:
@@ -575,8 +585,11 @@ class ResourceTranslator:
             result.append((-1, 0, tuple(values)))
         return result, None
 
+    def values(self, resource):
+        return tuple(self.base_resources[resource] if isinstance(resource, int) else resource)
+
     def paths(self, resource):
-        return resource_paths(self.base_resources[resource] if isinstance(resource, int) else resource)
+        return resource_paths(self.values(resource))
 
     def components(self, donor_row):
         """(band, donor resource values) per component of a donor row."""
@@ -594,6 +607,8 @@ class ResourceTranslator:
         n = len(options)
         paths = [[set(self.paths(c[2])) for c in opts] for opts in options]
         inputs = [[set().union(*(self.lna.get(p, ()) for p in ps)) for ps in level] for level in paths]
+        values = [[self.values(c[2]) for c in opts] for opts in options]
+        receivers = [[resource_receivers(v) for v in level] for level in values]
         max_score = [0] * (n + 1)
         for d in range(n - 1, -1, -1):
             max_score[d] = max_score[d + 1] + max((c[0] for c in options[d]), default=0)
@@ -614,7 +629,9 @@ class ResourceTranslator:
                     if bands[i] == bands[depth]:
                         continue
                     left = chosen[i]
-                    if paths[i][left] & paths[depth][k] or inputs[i][left] & inputs[depth][k]:
+                    if paths[i][left] & paths[depth][k] or inputs[i][left] & inputs[depth][k] or (
+                            receivers[i][left] & receivers[depth][k]
+                            and (values[i][left], values[depth][k]) not in self.shared_receivers):
                         clash = True
                         break
                     count = sum(frozenset((p, q)) not in self.stock_pairs for p in ordered[i][left] for q in ordered[depth][k])
@@ -648,7 +665,7 @@ class ResourceTranslator:
             options.append(choices)
         best = self.search(bands, options)
         if best is None:
-            result = (None, "every choice repeats a sig_path or an LNA input between two bands")
+            result = (None, "every choice repeats a sig_path, an LNA input or a receiver between two bands")
         elif best[0][0] < 0:
             result = (None, f"{-best[0][0]} mid/high-band sig_path pairs the base card never routes together")
         else:

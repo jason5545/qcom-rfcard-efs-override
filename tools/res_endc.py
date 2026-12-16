@@ -18,7 +18,8 @@ On the 48 EN-DC rows stock 0542 and the international card 0552 share, the first
 resource values are the same on both cards; only the sig_path numbers differ. So a donor resource is translated by
 replacing its paths (votes learned from rows both cards carry, EN-DC rows first) and keeping the rest. The rows are
 checked against the base card's own cmn: bands of one row must not share a receive chain or an LNA input, nor set
-an antenna switch port to different states where the stock rows never do; LTE path pairs between two mid/high
+an antenna switch port to different states where the stock rows never do, nor hold one receiver
+(resource_receivers) unless the stock rows pair those two resources; LTE path pairs between two mid/high
 bands, and pairs between an LTE band and an NR band on the same front end (n1, n3), must be ones the stock rows
 show together. n77 / n78 / n79 run on their own receive chains (0542: 136-139), so their pairs with LTE are not
 held to that. With lowering on, an LTE component the base cannot express (B7 at 4RX on 0542) takes one of the
@@ -145,6 +146,30 @@ def resource_paths(values):
 
 def rx_paths(values):
     return [v for v in values[2:10:2] if v != 255]
+
+
+def resource_receivers(values):
+    """The receivers a 5.31 / 5.61 resource holds: each hex digit of v[0] and v[1] names one, 0xF none.
+
+    B3 4RX [67, 51, ...] (0x43, 0x33) holds 4 and 3 of v[0] and 3 of v[1]; a 2RX [243, 243, ...] (0xF3, 0xF3) holds 3
+    of each. The cards of SM8750, SM8850 and SM8975 use the same pairs, three groups: 4RX 0x34/0x43 + 0x33, 0x56/0x65
+    + 0x44, 0x78/0x87 + 0x55 and 2RX 0xF3/0xF4 + 0xF3, 0xF5/0xF6 + 0xF4, 0xF7/0xF8 + 0xF5 (SM8975 adds 0x43 + 0xF3 and
+    0x65 + 0xF4). In the stock LTE CA rows of 137 cards (43 SM8750, 84 SM8850, 10 SM8975: 96,125 rows) two bands never
+    hold one receiver; in their EN-DC rows it happens in 199 of 63,106 and in NR-CA in 1,082 of 58,530, always with
+    resource pairs of the card's own (0542: B3 4RX 67/51 next to n78 4RX 67/51 on its own chains), so a new row may
+    hold one receiver on two bands only with a pair the base's own rows have. The receiver is not in the sig_paths: on
+    0542 B1 2RX [148, 19] and B41 2RX [153, 93] both hold 0xF3, on paths that never meet. With rows that broke this,
+    RFCard Studio 1.2.2's build crash-looped the OnePlus 13's modem (2026-12-16): trm_rf_alloc.cpp:1696 "RF alloc
+    returned FALSE for bands: 0x0 0x100 0x5" (B1 + B3 + B41; the build had B1 4RX 67/51 with B41 2RX 243/243) and
+    rf_nr5g_scout_cfg.c:1287 "slot ... already taken (rfm_dev 12)" (EN-DC rows with LTE and NR on one receiver).
+    """
+    held = set()
+    for slot in (0, 1):
+        value = values[slot]
+        for digit in (value >> 4, value & 0x0F):
+            if digit != 0x0F:
+                held.add(slot << 8 | digit)
+    return held
 
 
 def resource_shape(values):
@@ -432,6 +457,8 @@ class EndcTranslator:
         self.associated = {path: top_path(counter) for path, counter in counts.items()}
         self.pairs = set()
         self.mixed_switches = set()
+        # Resource pairs that hold a receiver together on two bands of one base row (resource_receivers).
+        self.shared_receivers = set()
         # The receive path sets and transmit path sets the stock rows use per (technology, band): a translated
         # resource must use one of each, so a donor's 4RX can never become two receive chains of the same two
         # antennas stacked (B7 on 0542 has only [56, 59] and [55, 58]).
@@ -455,6 +482,8 @@ class EndcTranslator:
                     for va in a["resources"]:
                         for vc in c["resources"]:
                             self.pairs.update(frozenset((p, q)) for p in resource_paths(va) for q in resource_paths(vc))
+                            if resource_receivers(va) & resource_receivers(vc):
+                                self.shared_receivers.update({(tuple(va), tuple(vc)), (tuple(vc), tuple(va))})
                             sa = self.switches(rx_paths(va))
                             sc = self.switches(rx_paths(vc))
                             self.mixed_switches.update(k for k in sa.keys() & sc.keys() if sa[k] != sc[k])
@@ -499,6 +528,8 @@ class EndcTranslator:
             label = f"{'B' if a['tech'] == LTE_TECH else 'n'}{a['band']}/{'B' if c['tech'] == LTE_TECH else 'n'}{c['band']}"
             if set(resource_paths(va)) & set(resource_paths(vc)):
                 return f"{label} repeat a sig_path"
+            if resource_receivers(va) & resource_receivers(vc) and (tuple(va), tuple(vc)) not in self.shared_receivers:
+                return f"{label} hold one receiver"
             ra, rc = rx_paths(va), rx_paths(vc)
             chains_a = {self.cmn[p][0] for p in ra if p in self.cmn} - {None}
             chains_c = {self.cmn[p][0] for p in rc if p in self.cmn} - {None}

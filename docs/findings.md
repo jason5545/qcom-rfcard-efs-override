@@ -219,7 +219,45 @@ Base 0542 with the twelve LTE targets, `--ul-ca --lower-mimo --endc`: donor 0550
 
 Byte 6 of a record component with UL is an index of the card's own. 0542 and 0850 write 1 on every class A UL and 3 on class C; 055x and 068x write 2 and 5. Earlier builds copied it, so a build from 0550 or 0552 named 0542 indexes that no 0542 record uses, and one sub-variant from 0552 and 0850 looked like two (17 of the 51 they give together). Donor records now take the base card's index. Builds from 0850 are unchanged; those from 0550 and 0552 differ in that byte only.
 
-Base 0542, twelve targets, `--ul-ca --lower-mimo --endc`, donors 0850 0851 0852 0552 0550 0551 0682 0680 0681: 186 LTE combos (40 from 0850, 11 from 0552, 3 from 0680) and 238 EN-DC (93 from 0850, 9 from 0852, 55 from 0552, 16 from 0682, 1 from 0680), EFS `d9f3f2d9…`. It holds every record of the 0850 build with the same routes. It ran on the phone without trouble (2026-12-16); which of the new combos the networks schedule has not been checked. Singles with the new index: 0550 `4c1302fa…`, 0850 `23f84ce0…` as before.
+Base 0542, twelve targets, `--ul-ca --lower-mimo --endc`, donors 0850 0851 0852 0552 0550 0551 0682 0680 0681: 186 LTE combos (40 from 0850, 11 from 0552, 3 from 0680) and 238 EN-DC (93 from 0850, 9 from 0852, 55 from 0552, 16 from 0682, 1 from 0680), EFS `d9f3f2d9…`. It holds every record of the 0850 build with the same routes. It ran on the phone without trouble (2026-12-16); which of the new combos the networks schedule has not been checked. Some of its rows put two bands on one receiver (see «Receivers» below); without them it is 184 / 199, `71280619…`. Singles with the new index: 0550 `4c1302fa…`, 0850 `23f84ce0…` as before.
+
+### Receivers: the first two resource values (2026-12-16)
+
+The receive chain groups above are also written in every resource. v[0] and v[1] of a 5.31 / 5.61 entry name the
+receivers it holds, one per hex digit, 0xF for none: B3 4RX on 0542 is `67, 51` (0x43, 0x33: receivers 4 and 3, and
+3), a 2RX resource `243, 243` (0xF3, 0xF3). All cards of SM8750, SM8850 and SM8975 use the same pairs, in three
+groups: 4RX 0x34/0x43 + 0x33, 0x56/0x65 + 0x44, 0x78/0x87 + 0x55, and 2RX 0xF3/0xF4 + 0xF3, 0xF5/0xF6 + 0xF4,
+0xF7/0xF8 + 0xF5 (SM8975 adds 0x43 + 0xF3 and 0x65 + 0xF4).
+
+| Stock rows (137 cards: 43 SM8750, 84 SM8850, 10 SM8975) | Rows | Two bands on one receiver |
+|---|---|---|
+| LTE CA (36–44) | 96,125 | 0 |
+| EN-DC (100–106) | 63,106 | 199 |
+| NR-CA (68–76) | 58,530 | 1,082 |
+
+The EN-DC and NR-CA ones are always resource pairs of the card's own (0542: B3 4RX `67, 51` next to n78 4RX `67, 51`
+on n78 chains of its own, 214/215/206/207). The sig_paths do not show it: on 0542 B1 2RX [148, 19] and B41 2RX
+[153, 93] both hold 0xF3, on paths that never meet, so the path-pair and LNA checks let such rows through. Lowering
+made most of them: a lowered component took any of the base's 2RX resources, whatever receiver it held.
+
+RFCard Studio 1.2.2 built 0542 with every combo of 36 donors (797 LTE CA, 500 EN-DC); 69 of its LTE CA rows and 103
+of its EN-DC rows put two bands on one receiver. Written to the phone at 15:51, the modem crash-looped as soon as the
+networks used some of them (persist_log stamp.db, `ModemReason`):
+
+```
+16:45:33–16:48:31  9 x  trm_rf_alloc.cpp:1696:RF alloc returned FALSE for bands: 0x20000 0x40000000 0x4
+17:03:33              rf_nr5g_scout_cfg.c:1287:Assertion (req_cfg_p->is_active == FALSE) failed. slot ... already taken (phys_path_p ... rfm_dev 12)
+17:07:18              trm_rf_alloc.cpp:1696:RF alloc returned FALSE for bands: 0x0 0x100 0x5
+```
+
+The band mask is three words, high to low, bit n − 1 for LTE band n: `0x0 0x100 0x5` is B1 + B3 + B41 (the build
+had B1 4RX `67, 51` with B41 2RX `243, 243` in one row), and the 2026-12-15 `0x0 0x0 0x8000044` is B3 + B7 + B28.
+The upper bits of `0x20000 0x40000000 0x4` (62 and 81) are not LTE bands and were not decoded. The NR assertion is
+the same clash on the NR side: EN-DC rows with an LTE and an NR band on one receiver.
+
+`res_twca_routes.py` and `res_endc.py` now refuse a row where two bands hold one receiver unless the base card's own
+rows pair those two resources (`resource_receivers`). Base 0542 with every combo of the same 36 donors: 783 LTE CA,
+425 EN-DC; the twelve targets with the nine donors below: 184 / 199 (was 186 / 238). Not yet on the phone.
 
 ## 4. Seeing why the modem rejects something: F3 and QSH trace
 
