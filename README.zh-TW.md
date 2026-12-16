@@ -4,6 +4,9 @@
 
 [English](README.md)
 
+> [!CAUTION]
+> **僅限 Qualcomm（高通）數據機。** 聯發科（天璣）、Samsung Exynos、Google Tensor 等其他晶片的手機沒有這種 RF card，無法使用這些工具。
+
 在 OnePlus 13（SM8750「Pakala」、`MPSS.DE.7.0`）上，只要在 EFS 的 `/rfc/` 放這兩個檔，數據機就會改從 EFS 讀 RF card，不再用內建 `mcfg_ddr` 的 MBN：
 
 ```

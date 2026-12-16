@@ -4,6 +4,10 @@ Add LTE carrier-aggregation combos on a recent Qualcomm modem by placing an RF c
 
 [正體中文說明](README.zh-TW.md)
 
+> [!CAUTION]
+> **Qualcomm modems only.** Phones with a MediaTek (Dimensity), Samsung Exynos, Google Tensor or other non-Qualcomm
+> chip have no RF cards of this kind and cannot use these tools.
+
 On a OnePlus 13 (SM8750 "Pakala", `MPSS.DE.7.0`), writing two files to EFS `/rfc/` makes the modem load its RF card from EFS instead of from the built-in `mcfg_ddr` MBN:
 
 ```
