@@ -23,7 +23,9 @@ stock card is in this order; the build checks that it stays so and that a
 simulated lower-bound search finds every added row.
 
   res_twca_routes.py BASE.mbn DONOR.mbn --output-dir DIR [--ul-ca] \
-      [--targets ...] [--marker-index 51 --marker-sha SHA256] [--audit-cards CARD_DIR]
+      [--targets ... | --targets all] [--marker-index 51 --marker-sha SHA256] [--audit-cards CARD_DIR]
+
+--targets all takes every combo the donors have (one to five components), and with --endc every band too.
 """
 
 import argparse
@@ -253,6 +255,18 @@ def canonical_row(row, descriptors, mappings):
         tuple((descriptors[a], descriptors[b]) for a, b in (mappings[rid] for rid in row[:-1])),
         row[-1],
     )
+
+
+def combo_keys(raw):
+    """Every combo key of the card's LTE CA records that has a route table (one to five components), in record
+    order: what --targets all looks for in each donor."""
+    keys = []
+    for record in rrc_records(raw):
+        if len(list(components(record))) in TABLE_FOR_COMPONENTS:
+            key = simple_lte(lte_expression(record))
+            if key not in keys:
+                keys.append(key)
+    return keys
 
 
 def match_targets(raw, targets, ul_ca=False):
@@ -774,7 +788,11 @@ def main():
         help="donor card; with several, each adds the sub-variants the ones before it did not give",
     )
     parser.add_argument("--output-dir", required=True, type=Path)
-    parser.add_argument("--targets", nargs="+", default=TARGETS)
+    parser.add_argument(
+        "--targets", nargs="+", default=TARGETS,
+        help="combo keys, or 'all' for every combo the donors have; with 'all' the EN-DC step takes every band too "
+             "unless --endc-lte-bands / --endc-nr-bands say otherwise",
+    )
     parser.add_argument("--marker-index", type=int)
     parser.add_argument("--marker-sha")
     parser.add_argument("--audit-cards", type=Path)
@@ -790,8 +808,8 @@ def main():
         "--endc", action="store_true",
         help="also add the donor's EN-DC combos of --endc-lte-bands / --endc-nr-bands the base lacks (res_endc.py)",
     )
-    parser.add_argument("--endc-lte-bands", nargs="+", type=int, default=list(DEFAULT_LTE_BANDS))
-    parser.add_argument("--endc-nr-bands", nargs="+", type=int, default=list(DEFAULT_NR_BANDS))
+    parser.add_argument("--endc-lte-bands", nargs="+", type=int)
+    parser.add_argument("--endc-nr-bands", nargs="+", type=int)
     args = parser.parse_args()
     if (args.marker_index is None) != (args.marker_sha is None):
         parser.error("--marker-index and --marker-sha must be used together")
@@ -817,7 +835,11 @@ def main():
 
     # A sub-variant (RRC record) goes in only when every one of its donor rows matched and translated. Every donor is
     # translated against the base card as shipped, never against what an earlier donor added.
-    targets = tuple(args.targets)
+    every = args.targets == ["all"]
+    if every:
+        targets = tuple(dict.fromkeys(key for _, donor_raw in donors for key in combo_keys(donor_raw)))
+    else:
+        targets = tuple(args.targets)
     all_matches = []
     matches = []
     dropped = collections.OrderedDict()
@@ -1047,12 +1069,16 @@ def main():
         raise SystemExit("MCFG segment validation failed")
 
     endc_report = None
+    def endc_bands(given, default):
+        return tuple(given) if given else None if every else tuple(default)
+    endc_lte_bands = endc_bands(args.endc_lte_bands, DEFAULT_LTE_BANDS)
+    endc_nr_bands = endc_bands(args.endc_nr_bands, DEFAULT_NR_BANDS)
     if args.endc:
         reports = []
         for card_id, donor_raw in donors:
             try:
                 new_raw, report = add_endc(new_raw, base_raw, donor_raw, card_cmn(base),
-                                           tuple(args.endc_lte_bands), tuple(args.endc_nr_bands), args.lower_mimo)
+                                           endc_lte_bands, endc_nr_bands, args.lower_mimo)
             except ValueError as error:
                 # Only that donor's EN-DC combos are left out: new_raw is kept as it was before it.
                 report = {"endc_added": 0, "skipped": str(error)}

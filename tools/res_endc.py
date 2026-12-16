@@ -624,7 +624,9 @@ def add_endc(raw, stock_raw, donor_raw, cmn_raw, lte_bands=DEFAULT_LTE_BANDS, nr
         name = record_name(bgs)
         if name in base_names:
             continue
-        if not all((bg_get(bg, "band") in (lte_bands if bg_get(bg, "tech") == 1 else nr_bands)) for bg in bgs):
+        # A band list of None takes every band.
+        if not all((bands is None or bg_get(bg, "band") in bands)
+                   for bg in bgs for bands in [lte_bands if bg_get(bg, "tech") == 1 else nr_bands]):
             continue
         expression = record_expression(bgs)
 
