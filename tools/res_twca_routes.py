@@ -36,6 +36,7 @@ import struct
 import zlib
 from pathlib import Path
 
+from res_endc import DEFAULT_LTE_BANDS, DEFAULT_NR_BANDS, add_endc
 from res_cht5cc import (
     components, encode_varint, lte_expression, protobuf_fields, read_card,
     read_varint, replace_fields, simple_lte,
@@ -677,6 +678,12 @@ def main():
         "--lower-mimo", action="store_true",
         help="when the base card cannot route a sub-variant, try it with 4RX components at 2RX (a new RRC record)",
     )
+    parser.add_argument(
+        "--endc", action="store_true",
+        help="also add the donor's EN-DC combos of --endc-lte-bands / --endc-nr-bands the base lacks (res_endc.py)",
+    )
+    parser.add_argument("--endc-lte-bands", nargs="+", type=int, default=list(DEFAULT_LTE_BANDS))
+    parser.add_argument("--endc-nr-bands", nargs="+", type=int, default=list(DEFAULT_NR_BANDS))
     args = parser.parse_args()
     if (args.marker_index is None) != (args.marker_sha is None):
         parser.error("--marker-index and --marker-sha must be used together")
@@ -931,6 +938,19 @@ def main():
     if next(item for item in segment_items if item.get("path") == base["item"]["path"])["data"] != dat:
         raise SystemExit("MCFG segment validation failed")
 
+    endc_report = None
+    if args.endc:
+        new_raw, endc_report = add_endc(new_raw, base_raw, donor_raw, card_cmn(base),
+                                        tuple(args.endc_lte_bands), tuple(args.endc_nr_bands), args.lower_mimo)
+        if rrc_records(new_raw) != records:
+            raise SystemExit("EN-DC step changed the LTE records")
+        dat = build_dat(new_raw, base["dat"][1])
+        segment = rebuild_segment(base["header"], base["items"], base["trailer"],
+                                  {base["item"]["path"]: dat})
+        _, segment_items, _ = parse_segment(segment)
+        if next(item for item in segment_items if item.get("path") == base["item"]["path"])["data"] != dat:
+            raise SystemExit("MCFG segment validation failed after EN-DC")
+
     card = base_card_id(args.base)
     prefix = f"{card}-twca-routed-marker" if marker_key else f"{card}-twca-routed"
     (out / f"{prefix}-res.dat").write_bytes(dat)
@@ -1034,6 +1054,8 @@ def main():
         "efs_loader_verified": False,
         "audit": audit_summary,
     }
+    if endc_report is not None:
+        summary["endc"] = endc_report
     (out / "summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n")
     hash_files = [
         out / f"{prefix}-res.dat",
