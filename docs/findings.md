@@ -507,6 +507,33 @@ Writing back the phone's own pair (`phone-before/`) between crashes and restarti
 (TWM on SA, FET on B28 9435). To get further, the twins need calibration data. Where the cal is kept, and whether
 73's can be given to 218, is not known yet.
 
+#### Where the calibration is: EFS `/nv/item_files/rfnv` (2026-12-16, evening)
+
+Read-only over diag (`efs_tool.py dump`). The large items `00029618`–`00029624` (LTE, technology 10) and
+`00030006`–`00030016` (NR, technology 18), plus `00029653`/`00029654`, start with `VTNV 01 00 <u16 node count>`
+followed by zlib. The decompressed payload is a list of nodes. Each node is `<u16 type><u32 value><u16 id><u16 parent>
+<u16 n>` followed by n attributes `<u16 key><u32 length><bytes>`. Ids run 1..N in file order, and all 17 files parse
+and re-serialize byte for byte.
+
+- **Keys.** 0x18 is the sig_path, 0x17 the rfm_dev, 0x14 the technology and 0x15 the band. 0x1b and 0x19 are open.
+  0xFFFF means any.
+- **0x16** is 0–3 on B28, B40, B41, n77 and n78, which reads as a sub-band (inference).
+- **Leaves.** Below these keys sits a leaf whose attribute 0x140 = `<u16 data key><u16 index>`. It names the
+  type-4 node with that value under the data key's type-3 group. The data starts at the one node of type 2.
+- **Sharing.** Several leaves can name one data node (00029623, 00030007, 00030011).
+- **Example.** The RX calibration the crash asked for is in `00029620` (LTE) and `00030008` / `00030016` (NR):
+  0x18 73 → 0x17 0 → 0x1b 0 → 0x19 0 → LTE → B28 → 0x16 0 → leaf → data 0x23a/78. 74 is next to it.
+
+`tools/rfnv_twin_cal.py` gives each twin its source path's calibration. It copies every branch under the source's
+0x18 node with the value set to the twin, and the copied leaves name the same data. Where a branch has 0x16 = 0 and
+no 1, it also adds a copy with 1, since which value the modem asks for on a twin is not known. The new nodes go
+before the data root; later ids shift and the header count follows. No data node changes.
+
+With the twins of 0542 + 0850 (73→218, 74→219, 77→220, 79→221), ten items change: 00029618, 00029620, 00029622,
+00029623, 00030006, 00030007, 00030008, 00030010, 00030011 and 00030016. Nothing has been written to the phone yet.
+`efs_rw.py` only writes `/rfc/` and would need these paths added. This is factory calibration, so the read-back
+copies kept off the phone are the only way back.
+
 ## 4. Seeing why the modem rejects something: F3 and QSH trace
 
 - The modem image ships its QShrink4 string database at `image/pakala/qdsp6m.qdb` in `modem.img`. It is a 64-byte header with magic `\x7fQDB`, followed by zlib-compressed text. `<Content>` maps F3 (0x99) hashes and `<MtraceContent>` maps QSH trace (0x9D) hashes. fgsect/scat's `load_qsr4_hash` documents the format.
