@@ -574,19 +574,44 @@ modem gave the same: the file in EFS was stock afterwards. So the modem itself r
   the partitions `oplusstanvbk_a/_b` and `oplusdycnvbk` (20 MiB each). No write to them was seen.
 - `/oem_nv_restore.log` in EFS (zlib after an 8-byte header) lists the restored items; its binary part holds the
   u16 ids 29618, 29620, 29622, 29653, 29654, 30007–30016 and so on. It is byte-identical across boots.
-- `oplusdycnvbk` starts with `OEMNVBK\0`, then a header with a count (0x1d) and a 32-byte value at 0x24. Records
-  from 0x10e7d are `<u32 record length = data + 18><f3 09 ff 10><u16 item><u32 size><u32 size><data>`, followed by
-  `f2 09 ff 10` records that carry EFS paths. The files are stored plain: 29618, 29620, 29622, 30006, 30008, 30010
-  and 30016 match the stock EFS files byte for byte. 29623 is in `oplusstanvbk` (static); 30007 and 30011 were not
-  found as plain copies in either.
-- The 32-byte header value is not a SHA-256, SHA-1, MD5, SHA3-256 or BLAKE2s of any span tried (whole partition,
-  record area, header zeroed). It is probably keyed, so editing the partition by hand is unlikely to pass.
+- `oplusdycnvbk` starts with `OEMNVBK\0`. Its large RFNV records are
+  `<u32 record length = data + 18><f3 09 ff 10><u16 item><u32 size><u32 size><data>`, followed by `f2 09 ff 10`
+  records that carry EFS paths. The files are stored plain: 29618, 29620, 29622, 30006, 30008, 30010 and 30016
+  match the stock EFS files byte for byte. 29623, 30007 and 30011 are in `oplusstanvbk` (static).
 - `mcfg_ddr/rf/rf_config_0542_0_0.mbn`, which the modem also loads at boot, carries only `/rfc` res/cmn (and is
   signed by OPLUS); it is not the rfnv source.
 
-Copies of the three partitions read for this are in `subband-candidate-20261216/oem-nvbk/`. Giving the twins
-calibration therefore needs the modem to write its own backup from the current EFS (so it computes the header), or
-a way to skip the restore. Neither is known yet.
+**Solved offline (2026-12-16 21:20): the OEMNVBK check value is ordinary SHA-256, and the dynamic partition can be
+patched without a key.** The initial keyed-hash guess was wrong. The public
+[denysvitali/nvbk_parser](https://github.com/denysvitali/nvbk_parser) (used at commit `ad05ec4`) documents and
+verifies the format; its Go tests pass, and independent Python checks on this phone's images agree:
+
+- The 512-byte header has the sub-file count at 0x0c and descriptor table offset at 0x0d (0x1c here). Each 0x29-byte
+  descriptor is `<u32 record_count><u16 start_sector><u16 num_sectors><sha256:32><u8 rf_id>`. The hash covers the
+  complete `num_sectors * 512` payload, including trailing zero padding. There is no global signature.
+- Dynamic has one RF 0xff sub-file: 29 records, start sector 1, 628 sectors. Its original SHA-256 is `8cf1bdce…`;
+  static A and B are byte-identical, with 12 sub-files and 523 records. Every descriptor hash in all three original
+  images verifies.
+- Static holds 29623, 30007 and 30011 for each RF variant. The current EFS 30007/30011 differ from the RF 11/12
+  static copies, so these static copies do not explain the overwrite seen in the modem-restart test. The candidate
+  below changes only the seven dynamic records; the three static partitions are not needed for that test.
+- `tools/oem_nvbk_patch.py` checks every original descriptor hash and every selected record against the stock RFNV
+  file, rebuilds only the selected 0xF3 records, keeps the sector allocation and all other records unchanged, pads
+  with zeros and regenerates SHA-256. Rebuilding with the stock replacements is byte-identical to the original.
+- Candidate: `subband-candidate-20261216/static-research/candidate-rfnv-twin/oplusdycnvbk-rfnv-twin.img` (20 MiB,
+  SHA-256 `4ddfc4d3f1ba7289cb0d26a61196a5edbfe455d89021c487669f006f10c86a3a`). Its dynamic sub-file SHA-256 is
+  `c1c9799c6b01ef8ec98ada78f4c4f2a1eb390e3292804cd3e3e56270ec2f2328`. The seven replacements shrink the live
+  stream by 4,234 bytes, leaving 4,492 bytes of zero padding. The public parser reports 29/29 records and
+  `Verify: true`; each replacement also reads back with the expected RFNV node count (29620: 1,228).
+- The QShrink strings name explicit backup/restore entry points in `qmi_vs_nvbackup.c` and `vendor_diag_nvbackup.c`,
+  plus `oem_mcfg_sha.c`. Existing F3 logs say `Revision hasn't changed, don't nvbackup` at every boot, so the normal
+  boot path does not regenerate dynamic from current EFS. The main modem MBN segments are encrypted, so the exact
+  QMI/DIAG packet ids were not recovered in this offline pass; they are not needed for the candidate.
+
+For the next phone test, write all ten modified EFS RFNV files, this dynamic candidate and the sub-band cmn/res,
+then restart the modem. The dynamic restore will supply the seven modified files it replaces at boot, while the
+three static-only files come from EFS. Rollback is the original dynamic image, the ten stock RFNV files and the
+stock cmn/res. No phone was accessed during this offline research.
 
 ## 4. Seeing why the modem rejects something: F3 and QSH trace
 
