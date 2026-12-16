@@ -6,7 +6,7 @@
   efs_rw.py rm   <remote>             unlink, sync, confirm it is gone
   efs_rw.py sync
 
-Only paths in ALLOWED can be written or removed. Packet layouts follow QCSuper's
+Only paths in ALLOWED can be written or removed; rfnv calibration items (PUT_ONLY) can only be overwritten. Packet layouts follow QCSuper's
 efs_shell put/rm and reyzzxx/efira diag_efs.h (SYNC_NO_WAIT / SYNC_GET_STATUS).
 """
 import hashlib
@@ -23,12 +23,16 @@ from qcsuper.protocol.efs2 import (EFS2_DIAG_CLOSE, EFS2_DIAG_OPEN, EFS2_DIAG_ST
 import re
 # Only the RF card override pair (any card number) and a probe file may be written or removed.
 ALLOWED_RE = re.compile(r"^/rfc/(efs_override_probe\.tmp|\d{4}_0_(res|cmn)\.dat)$")
+# RF calibration items (rfnv_twin_cal.py) may be overwritten, never removed: they are factory data.
+PUT_ONLY_RE = re.compile(r"^/nv/item_files/rfnv/000\d{5}$")
 ENOENT = 2
 
 
-def check(path):
-    if not ALLOWED_RE.match(path):
-        raise SystemExit(f"refusing to touch {path}; allowed: {ALLOWED_RE.pattern}")
+def check(path, put=False):
+    if ALLOWED_RE.match(path) or (put and PUT_ONLY_RE.match(path)):
+        return
+    raise SystemExit(f"refusing to touch {path}; allowed: {ALLOWED_RE.pattern}"
+                     + (f" or {PUT_ONLY_RE.pattern}" if put else f" (put only: {PUT_ONLY_RE.pattern})"))
 
 
 def stat(e, path):
@@ -100,6 +104,11 @@ def sha(data):
 
 def main():
     cmd = sys.argv[1]
+    # Checked before connecting: a SystemExit inside the diag callback is swallowed (efs_tool.run).
+    if cmd == "put":
+        check(sys.argv[3], put=True)
+    elif cmd == "rm":
+        check(sys.argv[2])
 
     def go(e):
         if cmd == "stat":
@@ -109,7 +118,7 @@ def main():
             sync(e)
         elif cmd == "put":
             local, remote = sys.argv[2], sys.argv[3]
-            check(remote)
+            check(remote, put=True)
             data = open(local, "rb").read()
             write_file(e, remote, data)
             back = e.read_file(remote)
