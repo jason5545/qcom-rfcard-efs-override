@@ -371,6 +371,47 @@ the twelve targets with the nine donors 184 / 199 → 184 / 223, every combo wit
 the 36 donors RFCard Studio merges 783 / 425 → 783 / 500 (EFS `3df681d9…`; none of its rows puts two bands on one PLL,
 and its transmit use is that of the stock rows). The Kotlin port builds the same bytes.
 
+### NR-CA (`res_nrca.py`, `--nrca`) and contiguous NR carriers (2026-12-17)
+
+Read off the stock cards of four firmwares (43 SM8750 of the OnePlus 13, 64 SM8850 of the OnePlus 15, 20 of the
+OnePlus 15R, 10 SM8975 of the OnePlus 16; 137 cards, three of the OnePlus 16's unreadable):
+
+- **Tables.** NR-CA routes are in field 5.68 / 70 / 72 / 74 / 76 (1-5 components); the RRC side is 7.4 / 7.8 / 7.11 /
+  7.12 / 7.13 on the 7.1 band groups. A contiguous component (n78C, n78D, n41C) is one component; its mapping indexes
+  5.65 (class C, two 5.61 indexes) or 5.66 (class D, three). Neither list has a count field.
+- **Order.** Every NR-CA table is sorted by the band of each component in row order: 58,530 rows, no inversion.
+- **Rows are upper limits, not records.** The first component is the PCell (UL flag); then SCells that can carry UL
+  (UL bandwidth and class set, no flag), then receive-only SCells. Byte 4 of the 12-byte descriptor is the component
+  index (0x10 added on contiguous carriers). Only 23,277 of 169,859 stock records match one row on the EN-DC
+  signature; but every record, for every band group with UL taken as PCell, has a row that serves it (same band and
+  DL class, at least its DL bandwidth and layers, UL with at least its UL bandwidth where it carries UL) at the search
+  key PCell, UL SCells by band, DL SCells by band. The exceptions are 38 SUL records (n80 / n83 with no DL; no route at
+  all, 0542's N41A + N83 among them) and two of the OnePlus 16 whose donor has no row either. So the modem looks a
+  configuration up by that key and takes the first row of the run that serves it.
+- **Receivers.** Each carrier holds a receiver pair and an RX PLL of its own, on the same sig_paths: stock 0542 n78C is
+  [0x87 / 0x55, 0x65 / 0x44] on paths 136-139 (devices 8-11 on PLL 2, 4-7 on PLL 1), n78D adds 0x43 / 0x33 (PLL 0), and
+  n78A + n78A splits the same way. The carriers of a contiguous component never share a receiver (4,312 components);
+  two components of one band either hold the same resource or none in common, never one PLL with other pairs (6,938
+  same-band pairs share; 0550 keeps n41 + n41 + n41 on PLL 2). Different bands never share (0 of 217,844 rows).
+
+Stock 0542 has 66 NR-CA records, eleven of them with two or three n78 carriers (n78C, n78D, n78A + n78A alone; n78C
+with n1, n5, n8, n28; EN-DC B1A / B3A + n78C). The international card 0552 has 196 such NR-CA records (n78A + n78A next
+to n1, n3, n7 ...).
+
+`res_nrca.py` adds a donor record when, for every band group with UL as PCell for which the donor has a serving row,
+the first such row of the donor's run translates to the base card's resources (`EndcTranslator`, contiguous carriers
+one by one) and passes the checks; the row goes at the end of its run, after the base's own rows. `res_endc.py` now
+builds contiguous NR in EN-DC too, and its checks, like `res_twca_routes.py`'s, hold two carriers of one band to the
+rule above (the LTE builder had put B3 + B3 on one PLL with two receiver pairs in a OnePlus 15 build, 0305 with
+donors 0300 0310 0360 0400). `res_audit.py` checks a built RES against these rules without the builder's state; it
+passes every stock card (but the six OnePlus 16 cards whose class D component has no 5.66) and every build below.
+
+Base 0542, `--targets all --ul-ca --lower-mimo --endc --nrca`, the nine donors 0850 0851 0852 0552 0550 0551 0682
+0680 0681: LTE 763, EN-DC 64 → 499 (490 before; the nine new ones carry n77C / n78C), NR-CA 66 → 1,613 with 460 new
+rows (n1A + n78A + n78A, n3A + n78C, n28A + n78A + n78A, n41A + n78C ...). With the 36 donors RFCard Studio merges:
+783 / 509 / 1,696. With the twelve Taiwan targets (NR-CA of n1, n3, n28, n78) and the nine donors: 184 / 226 / 517.
+Not yet on the phone's air interface: which of these the networks configure is open.
+
 ### B28 sub-bands (28A / 28B) are defined in cmn, and 0542 has none (2026-12-16)
 
 The international cards split B28 and n28 into two sub-bands; the China card does not. The split is in the cmn's

@@ -79,7 +79,9 @@ python3 tools/extract_rfcard.py rf_config_0542_0_0.mbn out/       # stock pair, 
 #   or build a modified res (example: six Taiwan combos from donor 0550):
 python3 tools/res_twca_routes.py rf_config_0542_0_0.mbn rf_config_0550_0_0.mbn --output-dir build/
 #   (more than one donor card can be given: the later ones add what the first lacks;
-#    --targets all takes every combo the donors have, and EN-DC of every band, as RFCard Studio does from 1.2.0)
+#    --targets all takes every combo the donors have, and EN-DC of every band, as RFCard Studio does from 1.2.0;
+#    --nrca adds NR-CA (SA) combos too, n78C and n78A + n78A included, as RFCard Studio does from 1.3.0)
+python3 tools/res_audit.py build/0542-twca-routed-res.dat --stock rf_config_0542_0_0.mbn   # the rules, checked apart
 python3 tools/dat_to_efs.py build/0542-twca-routed-res.dat out/0542_0_res.dat
 
 # 3. Write both files, verify read-back, sync (QCSuper venv python)

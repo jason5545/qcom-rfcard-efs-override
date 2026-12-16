@@ -40,6 +40,7 @@ from pathlib import Path
 
 import rf_descriptor as rd
 from res_endc import merge_endc_reports, DEFAULT_LTE_BANDS, DEFAULT_NR_BANDS, add_endc, endc_count, resource_receivers
+from res_nrca import add_nrca, merge_nrca_reports, nrca_count
 from res_cht5cc import (
     components, encode_varint, lte_expression, protobuf_fields, read_card,
     read_varint, replace_fields, simple_lte,
@@ -504,7 +505,10 @@ class ResourceTranslator:
     The row takes the combination that, in order: has the fewest mid/high-band path pairs the base never shows in one
     row; has the fewest such pairs overall plus vote mismatches; matches the most top votes and first/tail values.
     Paths of different bands in one row must not repeat, nor share an LNA input of the base card's cmn
-    ([lna_ports]), nor hold one receiver ([resource_receivers]) unless the base's own rows pair those two resources. A row is accepted only when every path pair between two bands that are not low bands is one the
+    ([lna_ports]), nor hold one receiver ([resource_receivers]) unless the base's own rows pair those two resources;
+    two carriers of one band hold the same receivers and PLL or none in common, as in every stock row (a build from
+    OnePlus 15 donors put B3 + B3 on one PLL with two receiver pairs). A row is accepted only when every path pair
+    between two bands that are not low bands is one the
     base card's own rows show together. Separate LNA inputs alone are not enough: on 0542, sig_paths 35 and 150 run
     through the same devices, yet the stock rows use 150 (and 147 for B1) only next to a high band (B41), and the
     donor does the same next to B7. A build that took a B7 + B3 pairing on LNA inputs alone picked 35, and FET's
@@ -627,9 +631,14 @@ class ResourceTranslator:
                 add = add_mid = 0
                 clash = False
                 for i in range(depth):
-                    if bands[i] == bands[depth]:
-                        continue
                     left = chosen[i]
+                    if bands[i] == bands[depth]:
+                        # Two carriers of one band: the same receivers and PLL, or none in common (every stock row).
+                        a, b = receivers[i][left], receivers[depth][k]
+                        if a != b and a & b:
+                            clash = True
+                            break
+                        continue
                     if paths[i][left] & paths[depth][k] or inputs[i][left] & inputs[depth][k] or (
                             receivers[i][left] & receivers[depth][k]
                             and (values[i][left], values[depth][k]) not in self.shared_receivers):
@@ -864,6 +873,12 @@ def main():
     )
     parser.add_argument("--endc-lte-bands", nargs="+", type=int)
     parser.add_argument("--endc-nr-bands", nargs="+", type=int)
+    parser.add_argument(
+        "--nrca", action="store_true",
+        help="also add the donor's NR-CA (SA) combos the base lacks (res_nrca.py): every band with --targets all, "
+             "else --nrca-bands (default the EN-DC NR bands); UL CA records only with --ul-ca",
+    )
+    parser.add_argument("--nrca-bands", nargs="+", type=int)
     args = parser.parse_args()
     if (args.marker_index is None) != (args.marker_sha is None):
         parser.error("--marker-index and --marker-sha must be used together")
@@ -1148,6 +1163,28 @@ def main():
         if next(item for item in segment_items if item.get("path") == base["item"]["path"])["data"] != dat:
             raise SystemExit("MCFG segment validation failed after EN-DC")
 
+    nrca_report = None
+    if args.nrca:
+        nrca_bands = tuple(args.nrca_bands) if args.nrca_bands else None if every else tuple(DEFAULT_NR_BANDS)
+        reports = []
+        for card_id, donor_raw in donors:
+            try:
+                new_raw, report = add_nrca(new_raw, base_raw, donor_raw, card_cmn(base), nrca_bands, args.ul_ca)
+            except ValueError as error:
+                report = {"nrca_added": 0, "skipped": str(error)}
+            reports.append((card_id, report))
+        nrca_report = merge_nrca_reports(reports, nrca_count(base_raw))
+        if rrc_records(new_raw) != records:
+            raise SystemExit("NR-CA step changed the LTE records")
+        if args.endc and endc_count(new_raw) != endc_report["endc_after"]:
+            raise SystemExit("NR-CA step changed the EN-DC records")
+        dat = build_dat(new_raw, base["dat"][1])
+        segment = rebuild_segment(base["header"], base["items"], base["trailer"],
+                                  {base["item"]["path"]: dat})
+        _, segment_items, _ = parse_segment(segment)
+        if next(item for item in segment_items if item.get("path") == base["item"]["path"])["data"] != dat:
+            raise SystemExit("MCFG segment validation failed after NR-CA")
+
     card = base_card_id(args.base)
     prefix = f"{card}-twca-routed-marker" if marker_key else f"{card}-twca-routed"
     (out / f"{prefix}-res.dat").write_bytes(dat)
@@ -1259,6 +1296,8 @@ def main():
     }
     if endc_report is not None:
         summary["endc"] = endc_report
+    if nrca_report is not None:
+        summary["nrca"] = nrca_report
     (out / "summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n")
     hash_files = [
         out / f"{prefix}-res.dat",
