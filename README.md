@@ -28,7 +28,7 @@ Roosted noticed the same on the OnePlus 15: many missing combos don't look delib
 - Tested on one phone, one firmware build, one RF card (0542). Other devices may differ.
 - Proven: the modem loads the EFS pair, accepts a modified res, and **advertises** the new combos.
 - **Not yet proven:** that the network actually schedules them.
-- The route-table extension in `res_twca_routes.py` is a structural inference (section 3 of the findings). Its routes are copied verbatim from a donor card with a slightly different RF front-end.
+- The route-table extension in `res_twca_routes.py` is a structural inference (section 3 of the findings). Its routes come from donor cards with a slightly different RF front-end, translated to the base card's own resources.
 
 ## Prior work
 
@@ -73,6 +73,7 @@ adb shell 'su -c "nohup /vendor/bin/diag_socket_log -a 127.0.0.1 -p 2500 -r 3 >/
 python3 tools/extract_rfcard.py rf_config_0542_0_0.mbn out/       # stock pair, a safe first test
 #   or build a modified res (example: six Taiwan combos from donor 0550):
 python3 tools/res_twca_routes.py rf_config_0542_0_0.mbn rf_config_0550_0_0.mbn --output-dir build/
+#   (more than one donor card can be given: the later ones add what the first lacks)
 python3 tools/dat_to_efs.py build/0542-twca-routed-res.dat out/0542_0_res.dat
 
 # 3. Write both files, verify read-back, sync (QCSuper venv python)

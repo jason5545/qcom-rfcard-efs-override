@@ -36,7 +36,7 @@ import struct
 import zlib
 from pathlib import Path
 
-from res_endc import DEFAULT_LTE_BANDS, DEFAULT_NR_BANDS, add_endc
+from res_endc import merge_endc_reports, DEFAULT_LTE_BANDS, DEFAULT_NR_BANDS, add_endc
 from res_cht5cc import (
     components, encode_varint, lte_expression, protobuf_fields, read_card,
     read_varint, replace_fields, simple_lte,
@@ -643,6 +643,87 @@ def lower_record(record, donor_descriptors_of_row, lowered):
     return bytes(record), descriptors
 
 
+def ul_qam_indexes(records):
+    """(UL class, UL antennas) -> the UL QAM index the card's own records use, for those with only one.
+
+    A record component's byte 6 is an index of the card's own: 0542 and 0850 write 1 on every class A UL and 3 on
+    class C, the 055x and 068x cards 2 and 5. A donor record therefore takes the base card's index; left as they are,
+    one sub-variant from two donors would also look like two."""
+    seen = collections.defaultdict(set)
+    for record in records:
+        for _, _, _, ul_class, ul_ant, qam in components(record):
+            if ul_class:
+                seen[(ul_class, ul_ant)].add(qam)
+    return {key: next(iter(values)) for key, values in seen.items() if len(values) == 1}
+
+
+def with_base_qam(record, indexes):
+    """The record with the base card's UL QAM indexes, or None when the base has none for one of its ULs."""
+    out = bytearray(record)
+    for i in range(6):
+        band, _, _, ul_class, ul_ant, _ = struct.unpack_from("<HBBBBB", record, 2 + 8 * i)
+        if band and ul_class:
+            if (ul_class, ul_ant) not in indexes:
+                return None
+            out[2 + 8 * i + 6] = indexes[(ul_class, ul_ant)]
+    return bytes(out)
+
+
+def plan_donor(card_id, donor_raw, targets, ul_ca, lower_mimo, base_records, taken, qam, make_translator):
+    """One donor's sub-variants the base card can route and [taken] (base and earlier donors' records) lacks.
+
+    Returns (planned matches, every match, record -> (match, reason) for those left out).
+    """
+    _, donor_descriptors, donor_mappings = route_node_tables(donor_raw)
+    _, donor_rows = route_fields(donor_raw)
+    donor_resources = lte_resources(donor_raw)
+    translator = make_translator(donor_descriptors, donor_mappings, donor_rows, donor_resources)
+    donor_record_set = {with_base_qam(record, qam) for record in rrc_records(donor_raw)}
+    all_matches = match_targets(donor_raw, targets, ul_ca=ul_ca)
+    dropped = collections.OrderedDict()
+    lowered_records = set()
+    for match in all_matches:
+        match["donor_card"] = card_id
+        match["donor_resources"] = donor_resources
+        record = with_base_qam(match["record"], qam)
+        match["donor_record"] = record or match["record"]
+        if record is None:
+            dropped.setdefault(match["donor_record"], (match, "the base card has no UL QAM index for its UL class"))
+            continue
+        match["record"] = record
+        if match["status"] not in ("unique", "ul_ca"):
+            dropped.setdefault(record, (match, f"{match['status']} {match['hits']}"))
+            continue
+        if record in base_records:
+            dropped.setdefault(record, (match, "the base card already has it"))
+            continue
+        if record in taken:
+            continue
+        donor_row = donor_rows[match["field"]][match["donor_row"]]
+        match["descriptors"] = [donor_descriptors[donor_mappings[route_id][0]] for route_id in donor_row[:-1]]
+        resources, reason = translator.translate(donor_row)
+        if resources is None and lower_mimo and match["status"] == "unique":
+            # A UL CA sub-variant is never lowered: its two TX paths would have to be checked against each other.
+            found = translator.lower(donor_row)
+            made = lower_record(record, match["descriptors"], found[1]) if found else None
+            if made is not None:
+                match["record"], match["descriptors"] = made
+                match["lowered"] = [descriptor_band(match["descriptors"][i]) for i in found[1]]
+                match["expression"] = lte_expression(match["record"])
+                resources = found[0]
+                if (match["record"] in lowered_records or match["record"] in donor_record_set
+                        or match["record"] in base_records or match["record"] in taken):
+                    resources = None
+                    reason = "lowered to a sub-variant that is already there"
+                else:
+                    lowered_records.add(match["record"])
+        if resources is None:
+            dropped.setdefault(record, (match, reason))
+        match["resources"] = resources
+    planned = [m for m in all_matches if m.get("resources") is not None and m["donor_record"] not in dropped]
+    return planned, all_matches, dropped
+
+
 def insert_repeated_after(data, number, payloads):
     """Appends length-delimited fields `number` right after its last occurrence."""
     entries = [entry for entry in protobuf_fields(data) if entry[0] == number]
@@ -664,7 +745,10 @@ def resource_row(row, descriptors, mappings, resources):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("base", type=Path)
-    parser.add_argument("donor", type=Path)
+    parser.add_argument(
+        "donor", type=Path, nargs="+",
+        help="donor card; with several, each adds the sub-variants the ones before it did not give",
+    )
     parser.add_argument("--output-dir", required=True, type=Path)
     parser.add_argument("--targets", nargs="+", default=TARGETS)
     parser.add_argument("--marker-index", type=int)
@@ -689,9 +773,8 @@ def main():
         parser.error("--marker-index and --marker-sha must be used together")
 
     base = read_card(args.base)
-    donor = read_card(args.donor)
     base_raw = base["raw"]
-    donor_raw = donor["raw"]
+    donors = [(base_card_id(path), read_card(path)["raw"]) for path in args.donor]
     if build_dat(base_raw, base["dat"][1]) != base["dat"]:
         raise SystemExit("base DAT round trip failed")
     if rebuild_segment(base["header"], base["items"], base["trailer"],
@@ -701,46 +784,29 @@ def main():
     top6, base_descriptors, base_mappings = route_node_tables(base_raw)
     _, base_rows = route_fields(base_raw)
     base_resources = lte_resources(base_raw)
-    _, donor_descriptors, donor_mappings = route_node_tables(donor_raw)
-    _, donor_rows = route_fields(donor_raw)
-    donor_resources = lte_resources(donor_raw)
-    translator = ResourceTranslator(base_descriptors, base_mappings, base_rows, base_resources,
-                                    donor_descriptors, donor_mappings, donor_rows, donor_resources,
-                                    lna_ports(card_cmn(base)))
+    base_lna = lna_ports(card_cmn(base))
+    qam = ul_qam_indexes(base["records"])
 
-    # A sub-variant (RRC record) goes in only when every one of its donor rows matched and translated.
+    # A sub-variant (RRC record) goes in only when every one of its donor rows matched and translated. Every donor is
+    # translated against the base card as shipped, never against what an earlier donor added.
     targets = tuple(args.targets)
-    all_matches = match_targets(donor_raw, targets, ul_ca=args.ul_ca)
+    all_matches = []
+    matches = []
     dropped = collections.OrderedDict()
-    lowered_records = set()
-    donor_record_set = set(rrc_records(donor_raw))
-    for match in all_matches:
-        if match["status"] not in ("unique", "ul_ca"):
-            dropped.setdefault(match["record"], (match, f"{match['status']} {match['hits']}"))
-            continue
-        number = match["field"]
-        donor_row = match["donor_rows"][number][match["donor_row"]]
-        match["descriptors"] = [donor_descriptors[donor_mappings[route_id][0]] for route_id in donor_row[:-1]]
-        resources, reason = translator.translate(donor_row)
-        if resources is None and args.lower_mimo and match["status"] == "unique":
-            # A UL CA sub-variant is never lowered: its two TX paths would have to be checked against each other.
-            found = translator.lower(donor_row)
-            made = lower_record(match["record"], match["descriptors"], found[1]) if found else None
-            if made is not None:
-                match["donor_record"] = match["record"]
-                match["record"], match["descriptors"] = made
-                match["lowered"] = [descriptor_band(match["descriptors"][i]) for i in found[1]]
-                match["expression"] = lte_expression(match["record"])
-                resources = found[0]
-                if match["record"] in lowered_records or match["record"] in donor_record_set or match["record"] in base["records"]:
-                    resources = None
-                    reason = "lowered to a sub-variant that is already there"
-                else:
-                    lowered_records.add(match["record"])
-        if resources is None:
-            dropped.setdefault(match.get("donor_record", match["record"]), (match, reason))
-        match["resources"] = resources
-    matches = [m for m in all_matches if m.get("resources") is not None and m["record"] not in dropped]
+    base_set = set(base["records"])
+    taken = set(base_set)
+    for card_id, donor_raw in donors:
+        planned, donor_matches, donor_dropped = plan_donor(
+            card_id, donor_raw, targets, args.ul_ca, args.lower_mimo, base_set, taken, qam,
+            lambda *tables: ResourceTranslator(base_descriptors, base_mappings, base_rows, base_resources, *tables, base_lna))
+        all_matches += donor_matches
+        matches += planned
+        taken |= {m["record"] for m in planned}
+        for record, why in donor_dropped.items():
+            dropped.setdefault(record, why)
+    # What one donor could not give but another did is not left out.
+    dropped = collections.OrderedDict((record, why) for record, why in dropped.items()
+                                      if record not in taken or record in base_set)
     found = {m["target"] for m in all_matches}
     kept_targets = {m["target"] for m in matches}
     missing = [target for target in targets if target not in found]
@@ -784,6 +850,13 @@ def main():
         lookup[item] = len(table) - 1
         return lookup[item]
 
+    # (field, descriptors) -> row. The modem matches a configuration on the descriptors, so of two rows with the same
+    # ones only the first is ever used: another donor's row for them is not added.
+    descriptor_rows = {}
+    for number, table in final_rows.items():
+        for row_index, row in enumerate(table):
+            descriptor_rows.setdefault((number, tuple(descriptors[mappings[r][0]] for r in row[:-1])), row_index)
+
     for match in matches:
         number = match["field"]
         donor_row = match["donor_rows"][number][match["donor_row"]]
@@ -794,6 +867,12 @@ def main():
         if key in canonical_lookup:
             match["final_row"] = canonical_lookup[key]
             match["route_status"] = "existing_base" if route_origin[key] == "base" else "reused_added"
+            continue
+        same = descriptor_rows.get((number, tuple(match["descriptors"])))
+        if same is not None and match["donor_card"] != donors[0][0]:
+            match["final_row"] = same
+            match["expected"] = resource_row(final_rows[number][same], descriptors, mappings, resources)
+            match["route_status"] = "existing_base" if same < len(base_rows.get(number, [])) else "reused_added"
             continue
         route_ids = []
         for descriptor, b in parts:
@@ -810,6 +889,7 @@ def main():
         match["route_status"] = "added"
         canonical_lookup[key] = match["final_row"]
         route_origin[key] = "added"
+        descriptor_rows.setdefault((number, tuple(match["descriptors"])), match["final_row"])
 
     # Put every added row where it sorts (after the rows with an equal key), then renumber the matches.
     for number, table in base_rows.items():
@@ -940,8 +1020,17 @@ def main():
 
     endc_report = None
     if args.endc:
-        new_raw, endc_report = add_endc(new_raw, base_raw, donor_raw, card_cmn(base),
-                                        tuple(args.endc_lte_bands), tuple(args.endc_nr_bands), args.lower_mimo)
+        reports = []
+        for position, (card_id, donor_raw) in enumerate(donors):
+            try:
+                new_raw, report = add_endc(new_raw, base_raw, donor_raw, card_cmn(base),
+                                           tuple(args.endc_lte_bands), tuple(args.endc_nr_bands), args.lower_mimo)
+            except ValueError as error:
+                if position == 0:
+                    raise
+                report = {"endc_added": 0, "skipped": str(error)}
+            reports.append((card_id, report))
+        endc_report = merge_endc_reports(reports)
         if rrc_records(new_raw) != records:
             raise SystemExit("EN-DC step changed the LTE records")
         dat = build_dat(new_raw, base["dat"][1])
@@ -964,6 +1053,8 @@ def main():
     for match in matches:
         donor_row = match["donor_rows"][match["field"]][match["donor_row"]]
         final_row = final_rows[match["field"]][match["final_row"]]
+        donor_descriptors, donor_mappings = match["donor_descriptors"], match["donor_mappings"]
+        donor_resources = match["donor_resources"]
         for component, (donor_route_id, final_route_id) in enumerate(zip(donor_row[:-1], final_row[:-1])):
             donor_a, donor_b = donor_mappings[donor_route_id]
             a, b = mappings[final_route_id]
@@ -995,6 +1086,7 @@ def main():
     for match in matches:
         final_row = final_rows[match["field"]][match["final_row"]]
         target_summary[match["target"]].append({
+            "donor_card": match["donor_card"],
             "donor_record_index": match["record_index"],
             "rrc_expression": match["expression"],
             "lowered_bands": match.get("lowered", []),
@@ -1007,7 +1099,10 @@ def main():
         })
     summary = {
         "base": str(args.base),
-        "donor": str(args.donor),
+        "donor": str(args.donor[0]) if len(args.donor) == 1 else [str(path) for path in args.donor],
+        "added_by_donor": {
+            card_id: len({m["record"] for m in matches if m["donor_card"] == card_id}) for card_id, _ in donors
+        },
         "targets": target_summary,
         "targets_missing_in_donor": missing,
         "targets_not_built": unbuilt,

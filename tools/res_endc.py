@@ -571,6 +571,9 @@ def reference_property(new_bgs, records):
     return best[1]
 
 
+ALREADY_THERE = "lowered to a sub-variant that is already there"
+
+
 def add_endc(raw, stock_raw, donor_raw, cmn_raw, lte_bands=DEFAULT_LTE_BANDS, nr_bands=DEFAULT_NR_BANDS, lower=False):
     """The RES [raw] (the base card, possibly with LTE combos added) with the donor's EN-DC combos of the given
     bands that the base lacks. [stock_raw] is the base card as shipped: votes, stock pairs and switch states are
@@ -584,7 +587,12 @@ def add_endc(raw, stock_raw, donor_raw, cmn_raw, lte_bands=DEFAULT_LTE_BANDS, nr
     translator = EndcTranslator(stock, donor, cmn_raw)
 
     base_records = [rrc.record(k) for k in range(len(rrc.refs))]
-    base_names = {record_name(bgs) for bgs, _ in base_records}
+    # With several donors, [raw] already has what the earlier ones added: those records are skipped one by one, while
+    # a combo the base card shipped with is left as it is.
+    stock_rrc = Rrc(field(protobuf_fields(stock_raw), 7)[6])
+    stock_records = [stock_rrc.record(k) for k in range(len(stock_rrc.refs))]
+    base_names = {record_name(bgs) for bgs, _ in stock_records}
+    earlier_sigs = {tuple(sorted(bg_signature(bg) for bg in bgs)) for bgs, _ in base_records[len(stock_records):]}
     base_sigs = {tuple(sorted(bg_signature(bg) for bg in bgs)) for bgs, _ in base_records}
     donor_index = collections.defaultdict(list)
     for number in ENDC_FIELDS:
@@ -614,6 +622,8 @@ def add_endc(raw, stock_raw, donor_raw, cmn_raw, lte_bands=DEFAULT_LTE_BANDS, nr
             continue
         number = ENDC_TABLE_FOR_COMPONENTS.get(len(bgs))
         signature = tuple(sorted(bg_signature(bg) for bg in bgs))
+        if signature in earlier_sigs:
+            continue
         hits = donor_index.get((number, signature), [])
         if len(hits) != 1:
             drop(f"{'no' if not hits else len(hits)} donor rows match")
@@ -644,7 +654,7 @@ def add_endc(raw, stock_raw, donor_raw, cmn_raw, lte_bands=DEFAULT_LTE_BANDS, nr
                 continue
             signature = tuple(sorted(bg_signature(bg) for bg in new_bgs))
         if signature in base_sigs or signature in added_sigs:
-            drop("lowered to a sub-variant that is already there")
+            drop(ALREADY_THERE)
             continue
         added_sigs.add(signature)
         planned.append({"target": name, "donor_record_index": k, "expression": record_expression(new_bgs),
@@ -758,7 +768,7 @@ def add_endc(raw, stock_raw, donor_raw, cmn_raw, lte_bands=DEFAULT_LTE_BANDS, nr
                 bg_list.append(bg)
                 bg_lookup[bg] = len(bg_list) - 1
             ids.append(bg_lookup[bg])
-        ref_prop = reference_property(plan["bgs"], base_records)
+        ref_prop = reference_property(plan["bgs"], stock_records)
         prop = plan["prop"][:4] + ref_prop[4:10] + plan["prop"][10:]
         if prop not in prop_lookup:
             props.append(prop)
@@ -845,3 +855,37 @@ def add_endc(raw, stock_raw, donor_raw, cmn_raw, lte_bands=DEFAULT_LTE_BANDS, nr
         "descriptors_after_endc": len(descriptors), "mappings_after_endc": len(mappings),
     })
     return new_raw, report
+
+
+def merge_endc_reports(reports):
+    """add_endc's reports of several donors, in the order they ran, as one; a single report is returned as it is."""
+    if len(reports) == 1:
+        return reports[0][1]
+    ran = [(card_id, report) for card_id, report in reports if "skipped" not in report]
+    first = ran[0][1]
+    last = next((report for _, report in reversed(ran) if report["endc_added"]), first)
+    targets = collections.OrderedDict()
+    rows = collections.Counter()
+    for card_id, report in ran:
+        for target, variants in report["targets"].items():
+            targets.setdefault(target, []).extend({"donor_card": card_id, **variant} for variant in variants)
+        rows.update(report.get("endc_route_rows_appended", {}))
+    # A record left out with one donor counts once, and not at all when another donor gave it.
+    built = {variant["rrc_expression"] for variants in targets.values() for variant in variants}
+    dropped = {}
+    for card_id, report in ran:
+        for drop in report["dropped_records"]:
+            if drop["expression"] not in built and drop["reason"] != ALREADY_THERE:
+                dropped.setdefault(drop["expression"], {"donor_card": card_id, **drop})
+    merged = {key: value for key, value in last.items()}
+    merged.update({key: value for key, value in first.items() if key.endswith("_before")})
+    merged.update({
+        "endc_added": sum(report["endc_added"] for _, report in ran),
+        "lowered_records": sum(report["lowered_records"] for _, report in ran),
+        "targets": targets,
+        "dropped_records": list(dropped.values()),
+        "endc_route_rows_appended": {number: rows[number] for number in sorted(rows, key=int)},
+        "added_by_donor": {card_id: report["endc_added"] for card_id, report in ran},
+        "skipped_donors": {card_id: report["skipped"] for card_id, report in reports if "skipped" in report},
+    })
+    return merged

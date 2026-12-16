@@ -189,7 +189,7 @@ Left out with either donor: everything with B7. B7 with four antennas needs path
 
 The donors have no sub-variant small enough for 0542's B7: theirs are B7 at four antennas, or B7 at two next to B3/B1 at four. With `--lower-mimo`, a sub-variant the base cannot route is tried with the fewest mid/high-band components taken at 2RX: each takes one of the base's own 2RX resources, the row passes the same checks as any other (so every B7 row is one of the four B7 pairings stock 0542 has, plus low bands), the descriptor's MIMO byte becomes 0x12 and the RRC record's `dl_ant` 3 → 2 (class C 8 → 6). Records of one combo that differ in MIMO differ in those bytes only (0542, 0550, 0850), and 2RX/4RX descriptor twins differ in byte 2 only. UL CA sub-variants are not lowered. A new 5.31 entry puts after each sig_path the value the base's own resources put there (always 0 on 0542; the donors use 1 and 2).
 
-With the twelve targets and `--ul-ca --lower-mimo`: donor 0550/0552 gives 160 LTE combos (14 lowered records; EFS `159f2ed3…`), donor 0850 172 (10 lowered; `92cdf39b…`), adding 28A-7A, 28A-7A-3A, 28A-7A-1A and 8A-7A-7A-3A-3A with every band at two layers (and, from 055x, 41C-28A-3A and 41C-3A-1A with one band lowered). 7A-3C-1A and 7A-7A-3A-3A-1A stay out: next to B7, B3 and B1 would both need the third and fourth antenna. Not on the phone yet; off by default.
+With the twelve targets and `--ul-ca --lower-mimo`: donor 0550/0552 gives 160 LTE combos (14 lowered records; EFS `159f2ed3…`), donor 0850 172 (10 lowered; `92cdf39b…`), adding 28A-7A, 28A-7A-3A, 28A-7A-1A and 8A-7A-7A-3A-3A with every band at two layers (and, from 055x, 41C-28A-3A and 41C-3A-1A with one band lowered). 7A-3C-1A and 7A-7A-3A-3A-1A stay out: next to B7, B3 and B1 would both need the third and fourth antenna. The 0850 one ran on the phone without a modem crash (2026-12-15 22:29); off by default.
 
 ### Receive chain groups: why B7 + B3 + B1 does not fit 0542
 
@@ -211,7 +211,15 @@ With n78 on air, all three Taiwan networks schedule EN-DC almost every time (tel
 - **cmn.** Field 1.43 lists the (technology, band) each sig_path serves: 8 = LTE, 0x13 = NR. n1 and n3 share B1's and B3's paths and receive chains; n78 has its own chains (136-139 on 0542) and its own antenna switch. On stock 0542, no row of any table puts two bands on one receive chain or LNA input.
 - **Translation.** On the 48 EN-DC rows 0542 and 0552 share, the first two and last two resource values are identical on both cards; only the sig_paths differ. So a donor resource keeps those values and gets its paths translated by votes (EN-DC rows first: B41's two path sets tie in LTE rows). The result must use a receive set and a transmit set the base's own rows use, with as many receive paths as the descriptor has layers (card 0850 routes 238 "4RX" descriptors on two paths; 0542, 0550 and 0552 never do). Rows are checked against the base cmn (receive chain, LNA input, antenna switch ports the stock rows never set two ways) and, for LTE mid/high-band pairs and LTE with n1/n3, against stock pairs. With `--lower-mimo` an LTE mid/high-band component may take one of the base's own 2RX resources (B7).
 
-Base 0542 with the twelve LTE targets, `--ul-ca --lower-mimo --endc`: donor 0550 or 0552 gives 191 EN-DC combos (64 + 127, 60 lowered; EFS `693e46ae…`), donor 0850 gives 157 (64 + 93; EFS `23f84ce0…`). Not on the phone yet.
+Base 0542 with the twelve LTE targets, `--ul-ca --lower-mimo --endc`: donor 0550 or 0552 gives 191 EN-DC combos (64 + 127, 60 lowered; EFS `693e46ae…`), donor 0850 gives 157 (64 + 93; EFS `23f84ce0…`). The 0850 one ran on the phone without trouble (2026-12-16).
+
+### Several donors, and the UL QAM index
+
+`res_twca_routes.py` takes more than one donor card: each adds only the sub-variants the ones before it did not give. Every donor is translated against the base card as shipped, never against what an earlier donor added. Where two donors route the same descriptors, the first one's row stays, since the modem matches a configuration on the descriptors.
+
+Byte 6 of a record component with UL is an index of the card's own. 0542 and 0850 write 1 on every class A UL and 3 on class C; 055x and 068x write 2 and 5. Earlier builds copied it, so a build from 0550 or 0552 named 0542 indexes that no 0542 record uses, and one sub-variant from 0552 and 0850 looked like two (17 of the 51 they give together). Donor records now take the base card's index. Builds from 0850 are unchanged; those from 0550 and 0552 differ in that byte only.
+
+Base 0542, twelve targets, `--ul-ca --lower-mimo --endc`, donors 0850 0851 0852 0552 0550 0551 0682 0680 0681: 186 LTE combos (40 from 0850, 11 from 0552, 3 from 0680) and 238 EN-DC (93 from 0850, 9 from 0852, 55 from 0552, 16 from 0682, 1 from 0680), EFS `d9f3f2d9…`. It holds every record of the 0850 build with the same routes. It ran on the phone without trouble (2026-12-16); which of the new combos the networks schedule has not been checked. Singles with the new index: 0550 `4c1302fa…`, 0850 `23f84ce0…` as before.
 
 ## 4. Seeing why the modem rejects something: F3 and QSH trace
 
