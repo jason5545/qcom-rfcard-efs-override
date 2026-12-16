@@ -565,6 +565,29 @@ under F3. NVMGR again logged `Reading Tree NV with 184 nodes`, and this time als
 (size and count both), not the file in EFS. The phone stayed in service (TWM SA, FET B28 9435), as expected with no
 path 218. The modified 29620 was left in EFS for the reboot test. Next: a full phone reboot, then the same F3 check.
 
+**Found (2026-12-16 21:00): the modem restores rfnv from OnePlus's NV backup partitions on every boot.** After a
+full reboot, EFS held the stock 29620 again (12,074 B, `31f6865d…`), while `/rfc` cmn and res kept the phone's
+versions. Writing the modified 29620 again (sync confirmed by an rmt_storage flash write) and restarting only the
+modem gave the same: the file in EFS was stock afterwards. So the modem itself rewrites these items while it boots:
+
+- dmesg shows the modem reading `/oem/nvbk/static` and `/oem/nvbk/dynamic` through rmt_storage at start. These are
+  the partitions `oplusstanvbk_a/_b` and `oplusdycnvbk` (20 MiB each). No write to them was seen.
+- `/oem_nv_restore.log` in EFS (zlib after an 8-byte header) lists the restored items; its binary part holds the
+  u16 ids 29618, 29620, 29622, 29653, 29654, 30007–30016 and so on. It is byte-identical across boots.
+- `oplusdycnvbk` starts with `OEMNVBK\0`, then a header with a count (0x1d) and a 32-byte value at 0x24. Records
+  from 0x10e7d are `<u32 record length = data + 18><f3 09 ff 10><u16 item><u32 size><u32 size><data>`, followed by
+  `f2 09 ff 10` records that carry EFS paths. The files are stored plain: 29618, 29620, 29622, 30006, 30008, 30010
+  and 30016 match the stock EFS files byte for byte. 29623 is in `oplusstanvbk` (static); 30007 and 30011 were not
+  found as plain copies in either.
+- The 32-byte header value is not a SHA-256, SHA-1, MD5, SHA3-256 or BLAKE2s of any span tried (whole partition,
+  record area, header zeroed). It is probably keyed, so editing the partition by hand is unlikely to pass.
+- `mcfg_ddr/rf/rf_config_0542_0_0.mbn`, which the modem also loads at boot, carries only `/rfc` res/cmn (and is
+  signed by OPLUS); it is not the rfnv source.
+
+Copies of the three partitions read for this are in `subband-candidate-20261216/oem-nvbk/`. Giving the twins
+calibration therefore needs the modem to write its own backup from the current EFS (so it computes the header), or
+a way to skip the restore. Neither is known yet.
+
 ## 4. Seeing why the modem rejects something: F3 and QSH trace
 
 - The modem image ships its QShrink4 string database at `image/pakala/qdsp6m.qdb` in `modem.img`. It is a 64-byte header with magic `\x7fQDB`, followed by zlib-compressed text. `<Content>` maps F3 (0x99) hashes and `<MtraceContent>` maps QSH trace (0x9D) hashes. fgsect/scat's `load_qsr4_hash` documents the format.
