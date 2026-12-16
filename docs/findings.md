@@ -726,6 +726,17 @@ handled in the script:
 - Captures: `subband-candidate-20261216/app-route/f3/subband-twin.{f3raw,txt}`; the phone's cmn/res before the
   write are in `app-route/efs-after-boot/`.
 
+**In RFCard Studio (2026-12-17 07:47–07:55).** The app does the whole route on the phone: `RfCardSubband.pickDonor`
+tries every other card on both sides (0550–0552 and 0680/0681 refuse on the cmn, 0682 only on the RES: its u16[14]
+flag is 6 where 0542's is f; 0850, 0851 and 0852 give the same output), `SubbandCal` reads the backups as the links
+show them, finds the static variant from the EFS files (stock, or with the twins added when the module already
+runs) and patches both, and `NvbkModule` installs `rfcard_nvbk` with ksud. Built on the phone (Android's zlib), its
+images were byte-identical to the ones above (`4ddfc4d3…`, `8a09d47f…`), with the same ten file hashes. After the
+restart the app showed the calibration active, and with the sub-bands on, its build was the pair already in place.
+Two things the device run found: a donor has to pass the RES side too, and a sub-band cmn has to be compared
+decompressed (the Python-written one and the app's differ in their zlib bytes), or the app does not see the pair in
+place and would let the calibration be removed under it.
+
 ## 4. Seeing why the modem rejects something: F3 and QSH trace
 
 - The modem image ships its QShrink4 string database at `image/pakala/qdsp6m.qdb` in `modem.img`. It is a 64-byte header with magic `\x7fQDB`, followed by zlib-compressed text. `<Content>` maps F3 (0x99) hashes and `<MtraceContent>` maps QSH trace (0x9D) hashes. fgsect/scat's `load_qsr4_hash` documents the format.
