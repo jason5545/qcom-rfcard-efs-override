@@ -15,7 +15,7 @@
 
 關鍵在格式：EFS 裡的檔案**不是** MBN 裡 DAT 的原樣。EFS 讀取端要的是 `07 <解壓後大小:u32> <zlib>`，MBN 裡的項目是 `07 <metadata:1> <解壓後大小:u32> <zlib>`。直接照搬，數據機會把大小讀錯、RF card 解析失敗，整個 RF 不初始化，兩張卡都沒服務。拿掉那一個 byte 就正常了。完整的 log 在 [docs/findings.md](docs/findings.md)（英文）。
 
-沒有電腦也行：Efira App 的 fork [jason5545/efira](https://github.com/jason5545/efira) 可以在有 root 的手機上做這件事（Info → EFS → RF card），直接用手機自己的 RF card 產生檔案、寫進 EFS。產生檔案已經在 OnePlus 13 上驗過，從 App 寫入還沒測。
+沒有電腦也行：[RFCard Studio](https://github.com/jason5545/rfcard-studio) 可以在有 root 的手機上做這件事，直接用手機自己的 RF card 產生檔案、寫進 EFS，再重新啟動數據機。
 
 ## 為什麼要做這個
 
