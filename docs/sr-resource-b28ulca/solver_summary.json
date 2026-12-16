@@ -1,0 +1,24 @@
+{
+  "base": "/Users/jianruicheng/Documents/OnePlus13-RES-解析-20261214/cards-mbn/image/modem_pr/mcfg/configs/mcfg_ddr/rf/rf_config_0542_0_0.mbn",
+  "donor": "/Users/jianruicheng/Documents/OnePlus13-RES-解析-20261214/cards-mbn/image/modem_pr/mcfg/configs/mcfg_ddr/rf/rf_config_0550_0_0.mbn",
+  "build": "/tmp/kimi-k3-rfcard-step0/b28ulca",
+  "new_mappings": 101,
+  "methods": {
+    "A": 82,
+    "B": 19
+  },
+  "field6_descriptors_before": 266,
+  "field6_descriptors_a_only_appended": 26,
+  "field6_descriptors_after": 292,
+  "route_mappings_before": 584,
+  "route_mappings_after": 685,
+  "field5_31_before": 148,
+  "field5_31_appended": 11,
+  "field5_31_after": 159,
+  "selected_b_max": 158,
+  "all_selected_b_in_range": true,
+  "unique_target_route_rows": 66,
+  "conflicted_rows": 0,
+  "b7_first_tail_semantics": "inference: donor first/tail values retained; not established by the RF trace",
+  "b7_path_translation": "inference: stock B7 2RX pairs [55,58] and [56,59]/TX61 form the 4RX entries"
+}
