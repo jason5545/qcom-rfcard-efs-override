@@ -703,10 +703,28 @@ handled in the script:
   the stock bytes. The script now uses a free existing node if there is one, otherwise has `losetup -f` allocate
   a new device and makes its node from sysfs with mknod. Either way it checks `backing_file` and size in sysfs and
   makes its own `sdXN_rfc` node instead of renaming the loop node.
+
 - The loop worker gets I/O errors on a backing file labelled `adb_data_file` or `shell_data_file`; `system_file`
   (what the module directory uses) works. The script relabels its copy.
 
-Not installed yet.
+**On the phone (2026-12-17 07:19–07:24): the twins have calibration and the modem stays up.**
+
+- With the module installed and a reboot, `rmt_storage` held `/dev/block/sdf7_rfc` and `sdf8_rfc` open (fds 8 and
+  9), and dmesg shows it registering `/oem/nvbk/dynamic` and `/oem/nvbk/static` on those links. After boot all ten
+  EFS rfnv files read back as the twin versions (29620: 11,756 B, 1,228 nodes), with the stock cmn/res still in
+  place and both SIMs in service. The modem wrote them itself from the served images; nothing was written over
+  diag.
+- The RES on the phone had changed since 12-16 (49,461 B, `4cbfd59a…`, from the NR-CA work). The sub-band build was
+  redone on top of it: `res_subband.py` gives the same twins (73→218, 74→219, 77→220, 79→221), cmn `e58852d5…` and
+  res `5d146370…`. The RES grows by exactly 1,456 B, 14 records of 104 B (n28 12 + 2 → 24 + 4).
+- Both were written with `efs_rw.py` (read back, synced) and the modem restarted under F3 + QSH. **No crash** in the
+  45 s watch or afterwards (12-16: three crashes in 30 s). NVMGR reads every changed item at its twin size and count
+  (mod 256: 29620 236 B / 204 nodes, 29618 252 / 74, 29622 193 / 204, 29623 125 / 79, 30007 228 / 131, 30011
+  145 / 13 …). `get_sub_band_sig_path_from_split_band_mapping` maps 73 → 218 and 74 → 219 for sub-band 1,
+  `rfm_srgl_identify_rfc_sub_band_lte` puts FET's 9435 in rx sub-band 1 and 9310 in 0, and there is no
+  `Rx cal data is NULL`. FET came back on B28 9310 (20 MHz), TWM on LTE.
+- Captures: `subband-candidate-20261216/app-route/f3/subband-twin.{f3raw,txt}`; the phone's cmn/res before the
+  write are in `app-route/efs-after-boot/`.
 
 ## 4. Seeing why the modem rejects something: F3 and QSH trace
 
