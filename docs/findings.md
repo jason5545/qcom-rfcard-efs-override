@@ -412,6 +412,50 @@ filter (sub-band 0's 758–788), so it is probably not usable on this phone at a
 0542 a split would be a cmn change, not a RES one: field 2, new sig_paths in 1.31 / 1.43 / 1.44, and a switch state
 for the second filter that 0542's hardware may not have.
 
+#### Where a sig_path is referenced (scan of 0542 and 0850)
+
+Every varint, packed varint and uint16 array in both files was searched for the B28 / n28 path numbers (0542: 73,
+74, 77, 79; 0850's sub-band 1 paths: 298–301, 541–543), and every repeated field was counted against the number of
+paths (201 / 358). Hits on a single number in an unrelated table (cmn 1.2, 1.43.2.6, 1.44's device numbers, RES route
+and mapping tables) are left out below.
+
+cmn, four places, all keyed by path number or in path order:
+
+- **1.31**: the path list, one entry per path.
+- **1.42**: one 60-byte record per path (30 uint16, in 1.31's order). u16[2] is the path number. u16[12..15] list
+  the sub-band group: on 0850 both 76 and 298 hold `76, 298, -, -`, and likewise 77/299, 78/300, 79/301, 538/541,
+  539/542 and 540/543. Everywhere else, and on all of 0542, they are 0xFFFF. So the twin of a path is named here, not
+  found by searching. u16[0] is 1 on TX paths, and u16[1] is 0x300 for LTE TX and 0x301 for NR TX. A twin's record is
+  its sub-band 0 record with only u16[2] changed.
+- **1.43**: the bands each path serves, with the sub-band.
+- **1.44**: the device chain of each path.
+
+RES, field 4: **a path table per band**. 4.30 holds the LTE bands and 4.33 the NR ones (4.31 and 4.32 are other
+technologies). Each entry has sub 1 (RX) and sub 2 (TX), made of 104-byte records (52 uint16):
+
+- u16[4] is the path, and u16[14] is the path with a flag in the top nibble.
+- u16[8] and u16[9] are record indexes within the table.
+- u16[12] is an even/odd pair id. On 0542, 12/13 is shared by the B5, B8, B20 and B28 tables and n28.
+- u16[13] is 0x100/0x101 on the first antenna set and 0x200/0x201 on the second.
+
+4.21 (LTE) and 4.24 (NR) hold one entry per band, keyed by (technology, band, 4). Each gives a count and lists of
+record indexes into that band's table (0542 B28: count 3, pairs 0/2, 4/6, 8/10).
+
+How 0850 puts sub-band 1 into RES:
+
+- **n28 (4.33[7]) lists both sub-bands.** Its 48 RX records run A, A, B, B within each block. The B rows copy the A
+  rows with the path changed (298, 299, 541, 542) and a pair id of their own (0x32/0x33 against A's 0x30/0x31). TX
+  adds 301 and 543.
+- **The indexes count the B rows.** The index pairs in 4.24 point at A rows only, but step by 4 instead of 2 because
+  B rows sit between them, and u16[8]/[9] of every row are renumbered to match.
+- **LTE B28 (4.30[14]) lists sub-band 0 only**: 76, 77, 538, 539, TX 78. Path 300, LTE's sub-band 1 TX, appears
+  nowhere in RES.
+
+So giving 0542 sub-band 1 also touches RES field 4, not cmn alone. That means the n28 table, n28's 4.24 entry, and
+probably B28's if LTE should take sub-band 1 too. Open: what the pair id u16[12] indexes (it might be a calibration
+group; inference), so whether 0542's B rows take a new pair, as 0850's do, or reuse 12/13; and whether LTE on 0850
+ever reaches 298/300 without RES rows.
+
 ## 4. Seeing why the modem rejects something: F3 and QSH trace
 
 - The modem image ships its QShrink4 string database at `image/pakala/qdsp6m.qdb` in `modem.img`. It is a 64-byte header with magic `\x7fQDB`, followed by zlib-compressed text. `<Content>` maps F3 (0x99) hashes and `<MtraceContent>` maps QSH trace (0x9D) hashes. fgsect/scat's `load_qsr4_hash` documents the format.
