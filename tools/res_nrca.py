@@ -18,8 +18,9 @@ with UL taken as PCell, has a row that serves it at the search key PCell, UL SCe
 (whose donor has no row either). So the modem looks a record's configuration up by that key and takes the first row
 of the run that serves it, as the LTE tables are searched (res_twca_routes.reachable).
 
-A donor record the base lacks goes in when, for every band group with UL as PCell for which the donor has a serving
-row at the search key, the first such row of the donor's run translates to the base card's resources and passes the
+A donor record the base lacks goes in when, for every band group with UL as PCell, the donor has a serving row at the
+search key (one record of OnePlus 16 card 0660, N1A + N78C with UL on both, has none with n1 as PCell, and is left
+out) and the first such row of the donor's run translates to the base card's resources and passes the
 base's checks (res_endc.EndcTranslator: receivers and RX PLLs, receive chains, LNA inputs, antenna switch states, stock
 path pairs, two carriers of one band on the same receivers and PLL or none in common, the carriers of a contiguous
 component apart). That row is inserted at the end of its run, after the base's own rows, so the base's records keep
@@ -229,9 +230,10 @@ def add_nrca(raw, stock_raw, donor_raw, cmn_raw, nr_bands=None, ul_ca=True):
         for pcell in uls:
             run = donor_runs.get((number, search_key(bgs, pcell)), [])
             hit = next(((row, ds) for row, ds in run if row_serves(bgs, pcell, ds)), None)
-            if hit is not None:
-                needs.append((pcell, hit))
-        if not needs:
+            if hit is None:
+                break
+            needs.append((pcell, hit))
+        if len(needs) != len(uls):
             drop("no donor route row serves it")
             continue
         rows = []
