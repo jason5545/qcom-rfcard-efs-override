@@ -558,6 +558,13 @@ Next: check this without a crash. Write a modified calibration item with the sto
 asks for it), restart the modem, and see which node count NVMGR logs. If it is still the stock count, do the same
 across a full phone reboot.
 
+**Checked (2026-12-16 20:46): a modem restart does not reload the rfnv items.** Only the modified `00029620` was
+written (11,756 B, count 1,228, readback sha `d00e572d…`), with the stock cmn and res, then the modem was restarted
+under F3. NVMGR again logged `Reading Tree NV with 184 nodes`, and this time also `File size is 42 bytes`. 42 is
+12,074 mod 256, the size of the **stock** file; the modified one would give 236. So the modem read the stock bytes
+(size and count both), not the file in EFS. The phone stayed in service (TWM SA, FET B28 9435), as expected with no
+path 218. The modified 29620 was left in EFS for the reboot test. Next: a full phone reboot, then the same F3 check.
+
 ## 4. Seeing why the modem rejects something: F3 and QSH trace
 
 - The modem image ships its QShrink4 string database at `image/pakala/qdsp6m.qdb` in `modem.img`. It is a 64-byte header with magic `\x7fQDB`, followed by zlib-compressed text. `<Content>` maps F3 (0x99) hashes and `<MtraceContent>` maps QSH trace (0x9D) hashes. fgsect/scat's `load_qsr4_hash` documents the format.
