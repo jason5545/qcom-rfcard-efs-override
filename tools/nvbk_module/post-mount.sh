@@ -6,10 +6,12 @@
 #
 # Technique from K58/fix-signal-oneplus13 (post-fs-data.sh, credit rapperskull, Apache-2.0), which
 # does the same for oplusstanvbk. This runs at KernelSU's post-mount stage, after every module's
-# post-fs-data and still before rmt_storage starts (class core, on boot). For static it checks that
-# fix-signal-oneplus13 serves the image ours was built from (STATIC_BASE_SHA) and takes the link
-# over. Any check that fails leaves that link alone. Removing or disabling this module gives the
-# stock bytes back on the next boot.
+# post-fs-data and still before rmt_storage starts (class core, on boot), so when fix-signal-oneplus13
+# serves its own static image that is what the link shows here. Each image is served only when what
+# the link shows now reads exactly as the image it was built from (DYN_BASE_SHA, STATIC_BASE_SHA):
+# after an update of the partition, or of fix-signal-oneplus13's image, the link is left alone. An
+# empty *_SHA means that image is not served. Removing or disabling this module gives the stock bytes
+# back on the next boot.
 MODDIR=${0%/*}
 LOG="$MODDIR/post-mount.log"
 exec >"$LOG" 2>&1
@@ -17,7 +19,8 @@ date
 
 SLOT="$(getprop ro.boot.slot_suffix)"
 BYNAME=${BYNAME:-/dev/block/bootdevice/by-name}   # override only to rehearse
-. "$MODDIR/images.conf"   # DYN_SHA, STATIC_SHA, STATIC_BASE_SHA
+SUFFIX=${SUFFIX:-_rfc}   # override only to rehearse: a rehearsal must not reuse the live nodes' names
+. "$MODDIR/images.conf"   # DYN_SHA, DYN_BASE_SHA, STATIC_SHA, STATIC_BASE_SHA
 
 sha() { sha256sum "$1" | cut -d' ' -f1; }
 
@@ -55,7 +58,7 @@ attach() {
 serve() {   # serve <image> <expected sha> <by-name link> <real partition> <selinux type>
   img=$1 want=$2 link=$3 real=$4 ctx=$5
   copy="$MODDIR/nvbk/$(basename "$img").served"
-  dev="${real}_rfc"
+  dev="${real}${SUFFIX}"
   [ -f "$img" ] || { echo "skip $link: $img missing"; return 1; }
   [ "$(sha "$img")" = "$want" ] || { echo "skip $link: $img sha mismatch"; return 1; }
   [ -b "$real" ] || { echo "skip $link: $real is not a block device"; return 1; }
@@ -77,28 +80,24 @@ serve() {   # serve <image> <expected sha> <by-name link> <real partition> <seli
   ls -lZ "$link" "$dev"
 }
 
-# Dynamic: the link points straight at the partition.
-DYN_LINK="$BYNAME/oplusdycnvbk"
-DYN_REAL="$(readlink -fn "$DYN_LINK")"
-case "$DYN_REAL" in
-  /dev/block/sd*_rfc) echo "dynamic already served by us";;
-  /dev/block/sd[a-z][0-9]*) serve "$MODDIR/nvbk/oplusdycnvbk.img" "$DYN_SHA" "$DYN_LINK" "$DYN_REAL" vendor_modem_efs_partition_device;;
-  *) echo "skip dynamic: unexpected target $DYN_REAL";;
-esac
+# take <name> <link> <image> <sha> <base sha> <selinux type>: serve the image when the link's
+# current target (the partition, or fix-signal-oneplus13's loop device "<partition>_mod") reads as
+# the base it was built from.
+take() {
+  name=$1 link=$2 img=$3 want=$4 base=$5 ctx=$6
+  [ -n "$want" ] || { echo "$name: not served (no image)"; return 0; }
+  cur="$(readlink -fn "$link")"
+  case "$cur" in
+    /dev/block/sd[a-z][0-9]*_rfc) echo "skip $name: $cur is already ours"; return 1;;
+    /dev/block/sd[a-z][0-9]*) ;;
+    *) echo "skip $name: unexpected target $cur"; return 1;;
+  esac
+  [ -b "$cur" ] || { echo "skip $name: $cur is not a block device"; return 1; }
+  got="$(sha "$cur")"
+  [ "$got" = "$base" ] || { echo "skip $name: $cur reads $got, the image was built on $base"; return 1; }
+  serve "$img" "$want" "$link" "${cur%_mod}" "$ctx"
+}
 
-# Static: take over the link fix-signal-oneplus13 set up in its post-fs-data.
-STA_LINK="$BYNAME/oplusstanvbk$SLOT"
-STA_CUR="$(readlink -fn "$STA_LINK")"
-STA_REAL="${STA_CUR%_mod}"
-echo "static link now $STA_CUR (real $STA_REAL)"
-case "$STA_CUR" in
-  *_mod)
-    base="$(sha "$STA_CUR")"
-    if [ "$base" = "$STATIC_BASE_SHA" ]; then
-      serve "$MODDIR/nvbk/oplusstanvbk.img" "$STATIC_SHA" "$STA_LINK" "$STA_REAL" vendor_custom_ab_block_device
-    else
-      echo "skip static: fix-signal serves $base, ours is built on $STATIC_BASE_SHA"
-    fi;;
-  *) echo "skip static: fix-signal-oneplus13 is not serving it; not built for the partition";;
-esac
+take dynamic "$BYNAME/oplusdycnvbk" "$MODDIR/nvbk/oplusdycnvbk.img" "$DYN_SHA" "$DYN_BASE_SHA" vendor_modem_efs_partition_device
+take static "$BYNAME/oplusstanvbk$SLOT" "$MODDIR/nvbk/oplusstanvbk.img" "$STATIC_SHA" "$STATIC_BASE_SHA" vendor_custom_ab_block_device
 echo done
