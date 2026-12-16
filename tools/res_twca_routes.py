@@ -539,7 +539,8 @@ class ResourceTranslator:
             for band in sorted(base_bands[b]):
                 self.candidates[(band,) + resource_shape(base_resources[b])].append(b)
         self.stock_pairs = set()
-        # Resource pairs that hold a receiver together on two bands of one base row (resource_receivers); none on 0542.
+        # Resource pairs that hold a PLL together on two bands of one base row (resource_receivers); empty on every
+        # stock card.
         self.shared_receivers = set()
         for table in base_rows.values():
             for row in table:

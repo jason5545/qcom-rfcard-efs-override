@@ -18,12 +18,18 @@ On the 48 EN-DC rows stock 0542 and the international card 0552 share, the first
 resource values are the same on both cards; only the sig_path numbers differ. So a donor resource is translated by
 replacing its paths (votes learned from rows both cards carry, EN-DC rows first) and keeping the rest. The rows are
 checked against the base card's own cmn: bands of one row must not share a receive chain or an LNA input, nor set
-an antenna switch port to different states where the stock rows never do, nor hold one receiver
-(resource_receivers) unless the stock rows pair those two resources; LTE path pairs between two mid/high
+an antenna switch port to different states where the stock rows never do, nor hold one RX PLL
+(resource_receivers; no stock row of any card does); LTE path pairs between two mid/high
 bands, and pairs between an LTE band and an NR band on the same front end (n1, n3), must be ones the stock rows
 show together. n77 / n78 / n79 run on their own receive chains (0542: 136-139), so their pairs with LTE are not
 held to that. With lowering on, an LTE component the base cannot express (B7 at 4RX on 0542) takes one of the
 base's own 2RX resources of that band, as the LTE generator's --lower-mimo does.
+
+A translated resource keeps the donor's RX PLLs (v[0] / v[1]), which can put two bands of the base row on one PLL
+(the donor's paths for one band are another PLL's on the base). When neither the translated resources nor lowering
+pass, each component may take any of the base card's own resources of its band, RX count and TX count instead (a
+4RX LTE mid/high-band component, with lowering, also a 2RX one), the first combination in order that passes the same
+checks. 7A-7A-8A+n78A with UL on B8 comes out as B8 [63, 64] + TX 66 on PLL 0, n78 on PLL 1 and B7 [55, 58] on PLL 2.
 
 New route rows are inserted where they sort: on every stock card an EN-DC table is ordered by the number of NR
 components first, then the band of each component in row order (10,909 rows on 36 cards, no inversion).
@@ -149,19 +155,19 @@ def rx_paths(values):
 
 
 def resource_receivers(values):
-    """The receivers a 5.31 / 5.61 resource holds: each hex digit of v[0] and v[1] names one, 0xF none.
+    """The receive devices and RX PLLs a 5.31 / 5.61 resource holds, 0xF digits being none.
 
-    B3 4RX [67, 51, ...] (0x43, 0x33) holds 4 and 3 of v[0] and 3 of v[1]; a 2RX [243, 243, ...] (0xF3, 0xF3) holds 3
-    of each. The cards of SM8750, SM8850 and SM8975 use the same pairs, three groups: 4RX 0x34/0x43 + 0x33, 0x56/0x65
-    + 0x44, 0x78/0x87 + 0x55 and 2RX 0xF3/0xF4 + 0xF3, 0xF5/0xF6 + 0xF4, 0xF7/0xF8 + 0xF5 (SM8975 adds 0x43 + 0xF3 and
-    0x65 + 0xF4). In the stock LTE CA rows of 137 cards (43 SM8750, 84 SM8850, 10 SM8975: 96,125 rows) two bands never
-    hold one receiver; in their EN-DC rows it happens in 199 of 63,106 and in NR-CA in 1,082 of 58,530, always with
-    resource pairs of the card's own (0542: B3 4RX 67/51 next to n78 4RX 67/51 on its own chains), so a new row may
-    hold one receiver on two bands only with a pair the base's own rows have. The receiver is not in the sig_paths: on
-    0542 B1 2RX [148, 19] and B41 2RX [153, 93] both hold 0xF3, on paths that never meet. With rows that broke this,
-    RFCard Studio 1.2.2's build crash-looped the OnePlus 13's modem (2026-12-16): trm_rf_alloc.cpp:1696 "RF alloc
-    returned FALSE for bands: 0x0 0x100 0x5" (B1 + B3 + B41; the build had B1 4RX 67/51 with B41 2RX 243/243) and
-    rf_nr5g_scout_cfg.c:1287 "slot ... already taken (rfm_dev 12)" (EN-DC rows with LTE and NR on one receiver).
+    Each digit d of v[0] is a pair of rfm devices, 2(d - 3) and 2(d - 3) + 1 (low digit RX0/RX1, high digit RX2/RX3);
+    each digit p of v[1] is the RX PLL that tunes the pair, p - 3, always 3 + (d - 3) // 2 (devices 0-3 on PLL 0, 4-7
+    on PLL 1, 8-11 on PLL 2). B3 4RX [67, 51, ...] (0x43, 0x33) holds devices 0-3 on PLL 0; a 2RX [243, 243, ...]
+    (0xF3, 0xF3) devices 0/1 on PLL 0. TRM and RF QSH traces on the OnePlus 13 (stock 0542 2026-12-15, RFCard Studio
+    1.2.4 2026-12-16) show those devices and PLLs (findings.md, «What the receivers are»). One PLL tunes one band: in
+    the stock rows of 137 cards (43 SM8750, 84 SM8850, 10 SM8975), with contiguous NR read through 5.65 / 5.66, no LTE
+    CA (96,125), EN-DC (63,189) or NR-CA (58,530) row puts two bands on one, so the stock rows never pair two such
+    resources and a new row may not either. The PLL is not in the sig_paths: on 0542 B1 2RX [148, 19] and B41 2RX
+    [153, 93] are both on PLL 0, on paths that never meet. With rows that broke this, RFCard Studio 1.2.2's build
+    crash-looped the OnePlus 13's modem (2026-12-16): trm_rf_alloc.cpp:1696 "RF alloc returned FALSE for bands: 0x0
+    0x100 0x5" (B1 + B3 + B41; the build had B1 4RX 67/51 with B41 2RX 243/243, both PLL 0).
     """
     held = set()
     for slot in (0, 1):
@@ -170,6 +176,13 @@ def resource_receivers(values):
             if digit != 0x0F:
                 held.add(slot << 8 | digit)
     return held
+
+
+def tx_count(values):
+    return sum(v != 255 for v in values[10:14:2])
+
+
+REASSIGN_LIMIT = 200_000
 
 
 def resource_shape(values):
@@ -457,8 +470,12 @@ class EndcTranslator:
         self.associated = {path: top_path(counter) for path, counter in counts.items()}
         self.pairs = set()
         self.mixed_switches = set()
-        # Resource pairs that hold a receiver together on two bands of one base row (resource_receivers).
+        # Resource pairs that hold a PLL together on two bands of one base row (resource_receivers); empty on every
+        # stock card.
         self.shared_receivers = set()
+        # The base's own resources per (technology, band, RX count, TX count), for components whose translated
+        # resources put two bands on one PLL (plan).
+        own = collections.defaultdict(set)
         # The receive path sets and transmit path sets the stock rows use per (technology, band): a translated
         # resource must use one of each, so a donor's 4RX can never become two receive chains of the same two
         # antennas stacked (B7 on 0542 has only [56, 59] and [55, 58]).
@@ -469,6 +486,9 @@ class EndcTranslator:
             for row in table:
                 comps = stock.components(row)
                 for c in comps:
+                    if not c["contiguous"]:
+                        values = tuple(c["resources"][0])
+                        own[(c["tech"], c["band"], len(rx_paths(values)), tx_count(values))].add(values)
                     for values in c["resources"]:
                         self.rx_sets[(c["tech"], c["band"])].add(frozenset(rx_paths(values)))
                         self.tx_sets[(c["tech"], c["band"])].add(frozenset(v for v in values[10:14:2] if v != 255))
@@ -489,6 +509,7 @@ class EndcTranslator:
                             self.mixed_switches.update(k for k in sa.keys() & sc.keys() if sa[k] != sc[k])
         # Lowering candidates: the base's own resources of a band and shape, those its EN-DC rows use first.
         self.candidates = {key: sorted(endc) + sorted(other - endc) for key, (endc, other) in candidates.items()}
+        self.own = {key: sorted(values) for key, values in own.items()}
 
     def switches(self, paths):
         out = {}
@@ -575,7 +596,7 @@ class EndcTranslator:
                 return exact, []
             reasons.append(reason)
         if not lower:
-            return None, reasons[0]
+            return self.reassign(comps, exact, lower, reasons[0])
         flexible = [i for i, c in enumerate(comps) if c["tech"] == LTE_TECH and c["band"] not in LOW_BANDS]
         for count in range(1, len(flexible) + 1):
             for chosen in itertools.combinations(flexible, count):
@@ -592,7 +613,35 @@ class EndcTranslator:
                     if self.check(list(zip(comps, combo))) is None:
                         lowered = [i for i in chosen if rd.rx_layers(comps[i]["descriptor"]) == 4]
                         return list(combo), lowered
-        return None, reasons[0]
+        return self.reassign(comps, exact, lower, reasons[0])
+
+    def reassign(self, comps, exact, lower, reason):
+        """The row with the base's own resources, on PLLs the bands do not share: (resources, lowered) or (None, reason).
+
+        Each component may keep its translated resource or take one of the base's own of its band, RX count (the
+        descriptor's layers) and TX count; with [lower], a 4RX LTE mid/high-band component may also take a 2RX one.
+        The first combination in itertools.product order that passes [check] wins; rows of more than REASSIGN_LIMIT
+        combinations are left out."""
+        options = []
+        for i, comp in enumerate(comps):
+            key = (comp["tech"], comp["band"], rd.rx_layers(comp["descriptor"]), tx_count(comp["resources"][0]))
+            choices = ([exact[i]] if exact[i] is not None else []) + self.own.get(key, [])
+            if lower and comp["tech"] == LTE_TECH and comp["band"] not in LOW_BANDS and key[2] == 4:
+                choices += self.own.get(key[:2] + (2,) + key[3:], [])
+            if not choices:
+                return None, reason
+            options.append(choices)
+        count = 1
+        for choices in options:
+            count *= len(choices)
+        if count > REASSIGN_LIMIT:
+            return None, reason
+        for combo in itertools.product(*options):
+            if self.check(list(zip(comps, combo))) is None:
+                lowered = [i for i, (comp, values) in enumerate(zip(comps, combo))
+                           if rd.rx_layers(comp["descriptor"]) == 4 and len(rx_paths(values)) == 2]
+                return list(combo), lowered
+        return None, reason
 
 
 def reference_property(new_bgs, records):

@@ -363,6 +363,14 @@ PLL 2. The 1.2.2 row for it put B8 (UL) and B7 [55, 58] both on PLL 2, which no 
 From 09:31 to 15:12 on 2026-12-16 the phone had no RF allocation crash, so if that build had the same row, the
 networks never configured it. The UL-on-B7 row (B7 on PLL 0, B8 on PLL 1, n78 on PLL 2) is in 1.2.4.
 
+`res_endc.py` does the second row now (`EndcTranslator.reassign`, RFCard Studio 1.2.5): when neither the translated
+resources nor lowering pass, each component may take any of the base's own resources of its band, RX count and TX
+count (and a 4RX LTE mid/high-band one a 2RX resource when lowering), the first combination in `itertools.product`
+order that passes `check`, rows of more than 200,000 combinations left out. Base 0542, `--ul-ca --lower-mimo --endc`:
+the twelve targets with the nine donors 184 / 199 → 184 / 223, every combo with 0850 alone 578 / 222 → 578 / 287, with
+the 36 donors RFCard Studio merges 783 / 425 → 783 / 500 (EFS `3df681d9…`; none of its rows puts two bands on one PLL,
+and its transmit use is that of the stock rows). The Kotlin port builds the same bytes.
+
 ## 4. Seeing why the modem rejects something: F3 and QSH trace
 
 - The modem image ships its QShrink4 string database at `image/pakala/qdsp6m.qdb` in `modem.img`. It is a 64-byte header with magic `\x7fQDB`, followed by zlib-compressed text. `<Content>` maps F3 (0x99) hashes and `<MtraceContent>` maps QSH trace (0x9D) hashes. fgsect/scat's `load_qsr4_hash` documents the format.
