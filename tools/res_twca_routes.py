@@ -36,6 +36,7 @@ import struct
 import zlib
 from pathlib import Path
 
+import rf_descriptor as rd
 from res_endc import merge_endc_reports, DEFAULT_LTE_BANDS, DEFAULT_NR_BANDS, add_endc, endc_count
 from res_cht5cc import (
     components, encode_varint, lte_expression, protobuf_fields, read_card,
@@ -103,9 +104,10 @@ def route_node_tables(raw):
     count_descriptors = field(nested, 2)[6]
     mappings = field(nested, 3)[6]
     count_mappings = field(nested, 4)[6]
-    if len(descriptors) != count_descriptors * 12 or len(mappings) != count_mappings * 4:
+    size = rd.descriptor_size(len(descriptors), count_descriptors)
+    if len(mappings) != count_mappings * 4:
         raise ValueError("field 6 table sizes do not match their counts")
-    records = [descriptors[pos:pos + 12] for pos in range(0, len(descriptors), 12)]
+    records = rd.split(descriptors, size)
     pairs = [struct.unpack_from("<HH", mappings, pos) for pos in range(0, len(mappings), 4)]
     return top6, records, pairs
 
@@ -122,15 +124,16 @@ def rrc_records(raw):
 
 
 def descriptor_signature(descriptor):
-    code = struct.unpack_from("<H", descriptor)[0]
-    if code % 4 not in (0, 2):
+    """(band, UL, MIMO byte, UL bandwidth, DL bandwidth); a 10-byte descriptor gives them from its own places."""
+    code = rd.code(descriptor)
+    if code % 4 not in (0, 2) or (rd.is_ki(descriptor) and code >> 11):
         raise ValueError(f"unsupported descriptor direction code: 0x{code:04x}")
     return (
-        code // 4,
-        code % 4 == 2,
-        descriptor[2],
-        struct.unpack_from("<H", descriptor, 6)[0],
-        struct.unpack_from("<H", descriptor, 8)[0],
+        rd.band(descriptor),
+        rd.has_ul(descriptor),
+        rd.mimo(descriptor),
+        rd.ul_bandwidth(descriptor),
+        rd.dl_bandwidth(descriptor),
     )
 
 
@@ -172,9 +175,8 @@ def loose_signature(descriptor):
     In a UL CA route row only one component has direction code 2; the others keep code 0 but carry a UL
     bandwidth. Code 3 never starts a mapping in an LTE row, so it is read here as code 0 or 2 would be.
     """
-    code = struct.unpack_from("<H", descriptor)[0]
-    ul = struct.unpack_from("<H", descriptor, 6)[0]
-    return (code // 4, ul > 0, descriptor[2], ul, struct.unpack_from("<H", descriptor, 8)[0])
+    ul = rd.ul_bandwidth(descriptor)
+    return (rd.band(descriptor), ul > 0, rd.mimo(descriptor), ul, rd.dl_bandwidth(descriptor))
 
 
 def ul_ca_rows(record, number, signature, descriptors, mappings, rows):
@@ -193,7 +195,7 @@ def ul_ca_rows(record, number, signature, descriptors, mappings, rows):
         firsts = [descriptors[mappings[route_id][0]] for route_id in row[:-1]]
         if tuple(sorted(loose_signature(d) for d in firsts)) != signature:
             continue
-        code2 = [struct.unpack_from("<H", d)[0] // 4 for d in firsts if struct.unpack_from("<H", d)[0] % 4 == 2]
+        code2 = [rd.band(d) for d in firsts if rd.has_ul(d)]
         if len(code2) != 1 or code2[0] not in ul_bands:
             return None
         hits.append((code2[0], row_index))
@@ -204,7 +206,7 @@ def ul_ca_rows(record, number, signature, descriptors, mappings, rows):
 
 def row_band_key(row, descriptors, mappings):
     """The modem's sort key of a route row: the band of each component, in row order."""
-    return tuple(struct.unpack_from("<H", descriptors[mappings[route_id][0]])[0] // 4 for route_id in row[:-1])
+    return tuple(rd.band(descriptors[mappings[route_id][0]]) for route_id in row[:-1])
 
 
 def lower_bound(keys, key):
@@ -307,7 +309,7 @@ def match_targets(raw, targets, ul_ca=False):
 def audit_cards(cards_dir, targets, output):
     rows = []
     summary = {}
-    for path in sorted(cards_dir.glob("rf_config_*_0_0.mbn")):
+    for path in sorted(cards_dir.glob("rf_config_*_0_0*.mbn")):
         card = path.name[10:14]
         raw = zlib.decompress(read_card(path)["dat"][6:])
         matches = match_targets(raw, targets)
@@ -380,7 +382,7 @@ def resource_shape(values):
 
 
 def descriptor_band(descriptor):
-    return struct.unpack_from("<H", descriptor)[0] // 4
+    return rd.band(descriptor)
 
 
 def lna_ports(cmn_raw):
@@ -398,9 +400,7 @@ def lna_ports(cmn_raw):
         if entry[0] == 2:
             numbers = protobuf_fields(entry[6])
             paths.append(numbers[0][6] if numbers else 0)
-    chains = [entry[6] for entry in inner if entry[0] == 44]
-    if len(chains) != len(paths):
-        raise ValueError("cmn field 44 does not follow the sig_path list")
+    chains = rd.cmn_path_chains(inner, paths)
     ports = {}
     for path, chain in zip(paths, chains):
         found = set()
@@ -663,7 +663,7 @@ def lower_record(record, donor_descriptors_of_row, lowered):
             return None
         used.add(j)
         record[2 + 8 * j + 3] = LOWER_ANTENNAS[parts[j][2]]
-        descriptors[i] = descriptors[i][:2] + b"\x12" + descriptors[i][3:]
+        descriptors[i] = rd.at_two_layers(descriptors[i])
     return bytes(record), descriptors
 
 
@@ -810,6 +810,10 @@ def main():
     base_resources = lte_resources(base_raw)
     base_lna = lna_ports(card_cmn(base))
     qam = ul_qam_indexes(base["records"])
+    # Descriptors are copied from the donor as they are, so they must be in the base card's layout (rf_descriptor).
+    for card_id, donor_raw in donors:
+        if len(route_node_tables(donor_raw)[1][0]) != len(base_descriptors[0]):
+            raise SystemExit(f"donor {card_id}: its route descriptors are not in the base card's layout")
 
     # A sub-variant (RRC record) goes in only when every one of its donor rows matched and translated. Every donor is
     # translated against the base card as shipped, never against what an earlier donor added.

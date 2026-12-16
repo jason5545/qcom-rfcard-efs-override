@@ -90,7 +90,7 @@ RES is a schema-less protobuf. The parts that matter:
 
 - **field 7** is the RRC table. Field 3 holds packed 50-byte LTE combo records and field 7 holds their count. `jason-akw/qcom-rfcard-mbn-parser` decodes this (used here for verification only; that repo has no license, so none of its code is included).
 - **field 36 / 38 / 40 / 42 / 44** are the route tables for combos with **1 / 2 / 3 / 4 / 5 RRC band components**. The key is the component count, not the carrier count: `41C-28A-3A` is 4CC, but it has three components, so its route lives in field 40. Rows are uint16 route IDs terminated by `0x1fff` / `0x3fff`.
-- **field 6** holds route nodes. Field 1 is 12-byte descriptors (field 2 is their count) and field 3 is 4-byte mappings, two uint16 descriptor indexes each (field 4 is their count). A route ID indexes the mapping table.
+- **field 6** holds route nodes. Field 1 is 12-byte descriptors (10 on SM8975, see «SM8975» below; field 2 is their count) and field 3 is 4-byte mappings, two uint16 descriptor indexes each (field 4 is their count). A route ID indexes the mapping table.
 - The first descriptor of each mapping is a component signature:
   - uint16 `band*4+2` (has UL) or `band*4` (DL-only)
   - byte 2 is MIMO: `0x12` = 2Rx, `0x22` = 4Rx
@@ -241,3 +241,21 @@ Base 0542, twelve targets, `--ul-ca --lower-mimo --endc`, donors 0850 0851 0852 
 
 - The EFS2 sync status (`SYNC_GET_STATUS`) always answered 0 on this modem. Confirm the flush with the kernel's `rmt_storage … Done Write … /boot/modem_fs1|2` line instead. `tools/efs_rw.py` does this.
 - Early after boot, the diag channel carries a lot of unsolicited traffic (opcode 0x9E), which can make QCSuper match the wrong response. Retry if a first EFS call fails.
+
+## SM8975
+
+The OnePlus 16 (PYB110, modem `MPSS.KI.1.0-02874.5`) keeps the RES and cmn of the earlier cards except in two places,
+both read off its stock cards. With the fields below, 93–100 % of each card's stock LTE CA records and 79–100 % of its
+EN-DC records match a route row of their own card, the rates the 12-byte OnePlus 15R cards reach (92–100 %, 80–100 %).
+
+- **Route descriptors are 10 bytes** (`tools/rf_descriptor.py`): bytes 0–1 band × 4 + 2 for UL, as before; byte 2 RX
+  layers in the low nibble (2 or 4), 0x10 on the UL component, 0x80 on contiguous NR carriers; byte 3 low bits 2 on
+  contiguous NR carriers, else 1; bytes 4–5 UL and 6–7 DL bandwidth (100 kHz); byte 8 technology << 5 (2 LTE, 7 NR) |
+  UL class; byte 9 DL class. Tables 190–252 also use bit 0 of the code and bits 11+ (n28 and n41 variants); the
+  LTE CA and EN-DC tables (36–44, 100–106) never do. There is no 5.66.
+- **cmn path chains** are field 42 instead of 44 (43 / 44 became 41 / 42); the RFFE table is unchanged.
+- **Card files carry a version**, `rf_config_0601_0_0_0170.mbn`. Cards 0650, 0651 and 0660 come twice, `_0170` and
+  `_0173`; in each pair one is a stub without a combo or route. Both hold the same `/rfc/0650_0_res.dat`.
+
+The generator runs unchanged on top of these fields; a donor in the other layout is refused. Nothing has been written
+to an SM8975 phone.

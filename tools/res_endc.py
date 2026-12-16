@@ -32,6 +32,7 @@ import collections
 import itertools
 import struct
 
+import rf_descriptor as rd
 from res_cht5cc import encode_varint, protobuf_fields, read_varint, replace_fields
 
 ENDC_TABLE_FOR_COMPONENTS = {2: 100, 3: 102, 4: 104, 5: 106}
@@ -187,7 +188,7 @@ class Card:
         t6 = protobuf_fields(self.top6)
         d = field(t6, 1)[6]
         m = field(t6, 3)[6]
-        self.descriptors = [d[i:i + 12] for i in range(0, len(d), 12)]
+        self.descriptors = rd.split(d, rd.descriptor_size(len(d), field(t6, 2)[6]))
         self.mappings = [struct.unpack_from("<HH", m, i) for i in range(0, len(m), 4)]
         self.r31 = [resource_values(e[6]) for e in f5 if e[0] == 31]
         self.r61 = [resource_values(e[6]) for e in f5 if e[0] == 61]
@@ -210,16 +211,17 @@ class Card:
     def component(self, route_id):
         a, b = self.mappings[route_id]
         d = self.descriptors[a]
-        code = struct.unpack_from("<H", d)[0]
-        tech = d[2] & 0x0F
-        if tech == NR_TECH and d[4] & 0x10:
-            lists = {3: self.r65, 4: self.r66}.get(d[11])
+        tech = rd.tech(d)
+        if rd.contiguous_nr(d):
+            # SM8975 cards keep no 5.66; which list a class D descriptor indexes there is not known, and these rows
+            # are never built, so its resources are left out of the votes.
+            lists = {3: self.r65, 4: None if rd.is_ki(d) else self.r66}.get(rd.dl_class(d))
             resources = [self.r61[i] for i in lists[b]] if lists is not None and b < len(lists) else []
             contiguous = True
         else:
             resources = [(self.r61 if tech == NR_TECH else self.r31)[b]]
             contiguous = False
-        return {"tech": tech, "band": code // 4, "ul": code % 4 == 2, "descriptor": d, "resources": resources,
+        return {"tech": tech, "band": rd.band(d), "ul": rd.has_ul(d), "descriptor": d, "resources": resources,
                 "contiguous": contiguous}
 
     def components(self, row):
@@ -228,9 +230,7 @@ class Card:
 
 def descriptor_signature(d):
     """(tech, band, UL bandwidth or 0, RX layers, DL bandwidth) of a route row component."""
-    code = struct.unpack_from("<H", d)[0]
-    return (d[2] & 0x0F, code // 4, struct.unpack_from("<H", d, 6)[0] if code % 4 == 2 else 0,
-            2 * (d[2] >> 4), struct.unpack_from("<H", d, 8)[0])
+    return (rd.tech(d), rd.band(d), rd.ul_bandwidth(d) if rd.has_ul(d) else 0, rd.rx_layers(d), rd.dl_bandwidth(d))
 
 
 def bg_signature(bg):
@@ -242,7 +242,7 @@ def bg_signature(bg):
 def row_key(row, descriptors, mappings):
     """The sort key of an EN-DC route row: the number of NR components, then the band of each in row order."""
     ds = [descriptors[mappings[route_id][0]] for route_id in row[:-1]]
-    return (sum(d[2] & 0x0F == NR_TECH for d in ds),) + tuple(struct.unpack_from("<H", d)[0] // 4 for d in ds)
+    return (sum(rd.tech(d) == NR_TECH for d in ds),) + tuple(rd.band(d) for d in ds)
 
 
 def lower_bound(keys, key):
@@ -367,9 +367,7 @@ def cmn_paths(cmn_raw):
         if entry[0] == 2:
             numbers = protobuf_fields(entry[6])
             paths.append(numbers[0][6] if numbers else 0)
-    chains = [entry[6] for entry in inner if entry[0] == 44]
-    if len(chains) != len(paths):
-        raise ValueError("cmn field 44 does not follow the sig_path list")
+    chains = rd.cmn_path_chains(inner, paths)
     out = {}
     for path, chain in zip(paths, chains):
         receive = None
@@ -483,7 +481,7 @@ class EndcTranslator:
             values[k] = path
             values[k + 1] = self.associated.get(path, values[k + 1])
         tech = "B" if comp["tech"] == LTE_TECH else "n"
-        layers = 2 * (comp["descriptor"][2] >> 4)
+        layers = rd.rx_layers(comp["descriptor"])
         if len(rx_paths(values)) != layers:
             return None, f"{tech}{comp['band']} resource has {len(rx_paths(values))} receive paths for {layers} layers"
         if frozenset(rx_paths(values)) not in self.rx_sets[(comp["tech"], comp["band"])]:
@@ -561,7 +559,7 @@ class EndcTranslator:
                         options.append([])
                 for combo in itertools.product(*options):
                     if self.check(list(zip(comps, combo))) is None:
-                        lowered = [i for i in chosen if comps[i]["descriptor"][2] >> 4 == 2]
+                        lowered = [i for i in chosen if rd.rx_layers(comps[i]["descriptor"]) == 4]
                         return list(combo), lowered
         return None, reasons[0]
 
@@ -666,7 +664,7 @@ def add_endc(raw, stock_raw, donor_raw, cmn_raw, lte_bands=DEFAULT_LTE_BANDS, nr
                     break
                 used.add(j)
                 new_bgs[j] = bg_set(new_bgs[j], "dl_ant", LOWER_ANTENNAS[bg_get(new_bgs[j], "dl_ant")])
-                descriptors[i] = descriptors[i][:2] + bytes([0x12]) + descriptors[i][3:]
+                descriptors[i] = rd.at_two_layers(descriptors[i])
                 lowered_bands.append(comps[i]["band"])
             if len(lowered_bands) != len(lowered):
                 drop("a lowered component has no 2-layer form")
