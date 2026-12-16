@@ -232,13 +232,18 @@ groups: 4RX 0x34/0x43 + 0x33, 0x56/0x65 + 0x44, 0x78/0x87 + 0x55, and 2RX 0xF3/0
 | Stock rows (137 cards: 43 SM8750, 84 SM8850, 10 SM8975) | Rows | Two bands on one receiver |
 |---|---|---|
 | LTE CA (36–44) | 96,125 | 0 |
-| EN-DC (100–106) | 63,106 | 199 |
-| NR-CA (68–76) | 58,530 | 1,082 |
+| EN-DC (100–106) | 63,189 | 0 |
+| NR-CA (68–76) | 58,530 | 0 |
 
-The EN-DC and NR-CA ones are always resource pairs of the card's own (0542: B3 4RX `67, 51` next to n78 4RX `67, 51`
-on n78 chains of its own, 214/215/206/207). The sig_paths do not show it: on 0542 B1 2RX [148, 19] and B41 2RX
-[153, 93] both hold 0xF3, on paths that never meet, so the path-pair and LNA checks let such rows through. Lowering
-made most of them: a lowered component took any of the base's 2RX resources, whatever receiver it held.
+Correction (same evening): the first count gave 199 EN-DC and 1,082 NR-CA rows "of the card's own" (0542: B3 4RX
+`67, 51` next to n78 4RX `67, 51` on paths 214/215/206/207). Those were the analysis script's: it read every NR
+component's second index in 5.61, but a component spanning contiguous NR carriers indexes 5.65 / 5.66 (the
+generator's `res_endc.Card` already does this). Read that way, no stock row of any kind puts two bands on one
+receiver, and `shared_receivers` is empty on every card.
+
+The sig_paths do not show it: on 0542 B1 2RX [148, 19] and B41 2RX [153, 93] both hold 0xF3, on paths that never
+meet, so the path-pair and LNA checks let such rows through. Lowering made most of them: a lowered component took any
+of the base's 2RX resources, whatever receiver it held.
 
 RFCard Studio 1.2.2 built 0542 with every combo of 36 donors (797 LTE CA, 500 EN-DC); 69 of its LTE CA rows and 103
 of its EN-DC rows put two bands on one receiver. Written to the phone at 15:51, the modem crash-looped as soon as the
@@ -252,12 +257,111 @@ networks used some of them (persist_log stamp.db, `ModemReason`):
 
 The band mask is three words, high to low, bit n − 1 for LTE band n: `0x0 0x100 0x5` is B1 + B3 + B41 (the build
 had B1 4RX `67, 51` with B41 2RX `243, 243` in one row), and the 2026-12-15 `0x0 0x0 0x8000044` is B3 + B7 + B28.
-The upper bits of `0x20000 0x40000000 0x4` (62 and 81) are not LTE bands and were not decoded. The NR assertion is
-the same clash on the NR side: EN-DC rows with an LTE and an NR band on one receiver.
+The upper bits of `0x20000 0x40000000 0x4` (62 and 81) are not LTE bands and were not decoded. The NR assertion was
+first read as the same clash on the NR side; it came back on 1.2.4, which has no such row (see «The NR slot
+assertion» below), so its cause is open.
 
 `res_twca_routes.py` and `res_endc.py` now refuse a row where two bands hold one receiver unless the base card's own
 rows pair those two resources (`resource_receivers`). Base 0542 with every combo of the same 36 donors: 783 LTE CA,
-425 EN-DC; the twelve targets with the nine donors above: 184 / 199 (was 186 / 238). Not yet on the phone.
+425 EN-DC; the twelve targets with the nine donors above: 184 / 199 (was 186 / 238). RFCard Studio 1.2.4, written to
+the phone at 17:31.
+
+### What the receivers are: RX PLLs and their receive chains (2026-12-16, evening)
+
+The firmware calls RES's route side a PLL selection table: `rfc_populate_mc_pll_sel_lut_from_efs_dat` loads it, the
+row search is `rfc_ca_pll_sel_entries_binary_search`, and TRM prints every allocated path as (rfm device, sig_path,
+antenna switch path, PLL, NB) (`trm_rf_alloc.cpp::scouting … dev, sigpath, ant_switch_path, ant_num, pll, nb`; TRM
+is QSH client 0x36). Read against that:
+
+- **v[0]** has one hex digit per receive pair: the low digit for RX0/RX1 (v[2], v[4]), the high one for RX2/RX3
+  (v[6], v[8]), 0xF for none. Digit d is rfm devices 2(d − 3) and 2(d − 3) + 1: 3 → 0/1, 4 → 2/3, … 8 → 10/11.
+- **v[1]** has one digit per pair too: the RX PLL that tunes it, p → PLL p − 3. It always equals 3 + (d − 3) // 2
+  (90,459 of 90,459 pairs on the 137 cards), so v[1] repeats v[0]: devices 0–3 hang off PLL 0, 4–7 off PLL 1 and
+  8–11 off PLL 2. A 4RX resource uses both pairs of one PLL; 0x34 and 0x43 only swap which pair takes RX0/RX1.
+- Transmit is not in v[0]/v[1]: LTE TX was rfm device 13 on PLL 4 and NR TX device 12 on PLL 3 in every trace.
+
+Trace evidence (QSH, stock 0542 on 2026-12-15 13:31 and RFCard Studio 1.2.4 on 2026-12-16 18:07–18:17; raw captures
+and excerpts in `receiver-analysis-20261216/qsh-20261216/`):
+
+| Resource | v[0] / v[1] | RX paths | Trace: rfm device, PLL |
+|---|---|---|---|
+| 0542 5.31[16], B3 4RX (`sr_rsrc_idx` 16) | 0x43 / 0x33 | 36 39 42 44 | 0 1 2 3, PLL 0 |
+| 0542 5.31[3], B8 2RX (`sr_rsrc_idx` 3, both days) | 0xF5 / 0xF4 | 63 64 | 4 5, PLL 1 |
+| 1.2.4 5.31[44], B7 2RX (`sr_rsrc_idx` 44) | 0xF3 / 0xF3 | 56 59 | 0 1 |
+| 1.2.4 5.31[74], B3 2RX (`sr_rsrc_idx` 74) | 0xF8 / 0xF5 | 41 43 | 10 11 |
+| B8 2RX with TX 66 | 0xF3 / 0xF3 | 63 64 | 0 1, PLL 0 |
+| n1 4RX | 0x56 or 0x65 / 0x44 | 16 19 22 24 | 4 5 6 7, PLL 1 |
+| n78 4RX | 0x87 / 0x55 | 136 137 138 139 | 8 9 10 11, PLL 2 |
+
+The first four are identified by `sr_rsrc_idx` in the RF trace (devices from TRM on 2026-12-15, from the LTE
+scouting lines on 2026-12-16); the last three only by sig_path in the TRM trace, which also prints the PLL. The 1.2.4
+capture held two configurations: B8 (UL) + n1 + n78 on PLL 0, 1 and 2, and LTE 8A-7A-7A-3A-3A with both B7 carriers on
+one resource (PLL 0), both B3 carriers on one (PLL 2) and B8 on PLL 1. One RX PLL is one local oscillator, so it can
+tune one band at a time; that is the rule the stock rows follow:
+
+- Two different bands never share a PLL: 0 of 217,844 stock rows (table above).
+- Two carriers of one band either share the whole resource (same PLL and pair: 23,443 LTE pairs) or use another PLL
+  and pair (10,942); never the same PLL with another pair. A contiguous NR component's resources (5.65 / 5.66) are on
+  different PLLs in all 4,312 such components.
+- So a row has at most three bands, LTE and NR together: the most any stock row has on all 137 cards.
+
+It may also explain «Separate LNA inputs are not enough» without the switch-state reading, but only as an inference:
+0542's only B28 resources with UL (paths 73/74, TX 77) are on PLL 0, and so is B7 [56, 59], so 28A-7A-3A with B28 as
+PCell and B7 on 56/59 clashes unless B28 took a new resource. That build (2026-12-15 21:44) was not kept; rebuilding
+from the nearest commit (fb81c81, donor 0850, `--ul-ca`) gives 5 LTE CA rows with a PLL clash but not that one. On
+1.2.2 (69 LTE CA and 101 EN-DC rows with a clash, counted with 5.65 / 5.66 read correctly), 17:07's bands B1 + B3 +
+B41 are those of two clash rows (B3 UL + B1 + B41, B1 UL + B3 + B41), and B3, the one LTE band in 16:45's mask, is in
+63 of them.
+
+The other per-path checks are not universal. Stock rows that give two bands one sig_path, one LNA input or one
+receive chain byte (cmn) exist on 61, 90 and 24 of the 137 cards (LTE CA; wideband front ends), and rows that set one
+switch port to two settings on 131 cards. Stock 0542 has none of the first three, and the last only on switch 62
+port 3 (B1/B3 at 04 next to B40/B41 at 07/0d: 47 LTE CA and 20 EN-DC rows); its first-antenna switch, 61 port 10,
+is never set two ways. So these stay rules read from the base card's own rows.
+
+The other resource values, as far as they go:
+
+- **v[16]**: the low five bits are a band group, the same on every card: 7 for low bands (B5, B8, B28, n28), 5 for
+  B20, 10 or 14 for B1, B3, B7, B38, n1 and n3, 16 or 19 for B40, B41, B42, n41, n77, n78 and n79; a few cards add
+  32. B7 and B41 overlap in frequency but not in group, so it reads as the transceiver's band group, not the
+  frequency (inference). The top two bits are open.
+- **v[17]** is 31 whenever v[16]'s top bits are 0 (5,221 of 5,221) and also on 2,380 others; open.
+- **v[3, 5, … 13]**, the value after each sig_path: 0 (166,864), 1 (46,820), 2 (4,347), 3 (1,022); the same for one
+  path of one card in 20,681 of 22,979 cases. Open.
+- The 16:45 band mask: SIM 1 was then on another operator's B3 cell (EARFCN 1750) whose stamp counters show NR n1 and
+  n28, so bits 62 and 81 may be NR bands in TRM's mask (not confirmed).
+
+### The NR slot assertion
+
+`rf_nr5g_scout_cfg.c:1287 … slot already taken (phys_path_p … rfm_dev 12)` happened at 17:03 on 1.2.2 and again at
+18:16:50 on 1.2.4, during the capture above (a 60 MB download on the cellular interface). stamp.db has no other
+since 2026-11-26. Device 12 is NR TX. Just before it, LTE ran 8A-7A-7A-3A-3A on all three RX PLLs and NR scouted n78
+on devices 8/9 (PLL 2's group) receive-only; the trace stops 4 s before the crash. 1.2.4 has no row with a PLL clash,
+and its transmit use is that of the stock rows (an UL component has one TX path; stock EN-DC never pairs LTE with
+two TX paths and NR with one, and 1.2.4 does not either). Stock 0542 has three-band LTE CA rows too (29 records, such
+as 41A-8A-3A), so three busy PLLs alone are not new. Cause open.
+
+### Generator rules: from the field meaning or from the stock rows
+
+With base 0542, the 42 other SM8750 cards as donors and `--targets all --ul-ca --lower-mimo --endc` (current tools:
+783 LTE CA, 414 EN-DC). The variants are monkeypatches in `receiver-analysis-20261216/relax.py`; the tools are
+unchanged. Every variant still refuses PLL clashes and has none (checked on the output), and no row has more than
+three bands.
+
+| Rule | Basis now | If changed |
+|---|---|---|
+| Two bands never on one PLL (`resource_receivers`) | Field meaning, trace and 217,844 stock rows | Keep. `shared_receivers` is always empty; the docstrings that cite 199 / 1,082 are wrong |
+| EN-DC keeps the donor's v[0] / v[1] for each component | Copy | Let each component take any of the base's own resources of its band and shape when the donor's PLLs clash: EN-DC 414 → 489 (+75), all stock resources |
+| LTE mid/high-band path pairs the base never routes together | Stock rows; its one crash may be a PLL clash (inference) | Drop it, keep every other check: LTE 783 → 1,186 (+403); also refuse a switch port the stock rows never set two ways (61/10 on 0542): 1,049 (+266) |
+| EN-DC LTE mid/high (and LTE + n1/n3) path pairs | Stock rows | Drop it: EN-DC 414 → 426 (+12) |
+| A switch port set two ways only where the stock rows do | Stock rows (setting meaning not decoded) | Keep; nine donors with the pair rule dropped: EN-DC 429 → 501 if this goes too |
+| sig_path, LNA input, receive chain byte not shared | Stock rows (other cards share all three) | Keep for 0542 |
+
+The second row is the one that needs no new risk: every resource it picks is one of the base card's own, on its own
+PLL. It builds 7A-7A-8A+n78A with UL on B8 as B8 (UL) [63, 64] + TX 66 on PLL 0, n78 on PLL 1 and B7 [55, 58] on
+PLL 2. The 1.2.2 row for it put B8 (UL) and B7 [55, 58] both on PLL 2, which no modem can tune; 1.2.4 dropped it.
+From 09:31 to 15:12 on 2026-12-16 the phone had no RF allocation crash, so if that build had the same row, the
+networks never configured it. The UL-on-B7 row (B7 on PLL 0, B8 on PLL 1, n78 on PLL 2) is in 1.2.4.
 
 ## 4. Seeing why the modem rejects something: F3 and QSH trace
 
@@ -266,7 +370,10 @@ rows pair those two resources (`resource_receivers`). Base 0542 with every combo
 - **QSH trace** is a separate plane: `0x4B` subsystem `0x44` command `0x9001`. The body is `u32 arg_count (=3+N)`, `u32 1`, `u32 1`, `u32 N`, then N × (`u16 client id`, `u16 level`) in ascending id order. The reply is `4B 44 01 90 <u32 status>`, where 0 means accepted, and N = 0 disarms. The layout comes from kismetwireless/kismet `capture_cell_diag/diag_config.c`. On this modem:
   - any list containing id 0 is refused
   - ids 1–127 at level `0xFFFF` are accepted
-  - arming one id at a time and decoding the tags shows **RF is client 0x49**
+  - arming one id at a time and decoding the tags shows **RF is client 0x49** and **TRM is client 0x36** (its
+    `scouting` lines give every allocated path's rfm device, sig_path and PLL)
+  - QSH works without the F3 message masks: arming one id alone, with no modem restart, gave ~4,000 messages a second
+    (2026-12-16, 0x36 and 0x49 each for 100–240 s, `qsh-20261216/qshcap.py`)
 - **Warning:** arming *all* QSH clients and then restarting the modem made it crash-loop immediately (`nb1_ml1_gm` / `nr5g_ml1_tick` fatal errors, 9 times). Arming only 0x49 was fine. Disconnecting the diag client (`diag_socket_log -k`) cleared the arm.
 
 ## 5. Modem-only restart
