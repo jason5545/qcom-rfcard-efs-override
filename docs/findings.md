@@ -422,7 +422,7 @@ and mapping tables) are left out below.
 cmn, four places, all keyed by path number or in path order:
 
 - **1.31**: the path list, one entry per path.
-- **1.42**: one 60-byte record per path (30 uint16, in 1.31's order). u16[2] is the path number. u16[12..15] list
+- **1.42**: one 60-byte record per path (30 uint16, in 1.31's order). u16[2] is the path number, or on a second instance of a path the first one's (0850's 538, an exact copy of 76's chain, holds 76). u16[12..15] list
   the sub-band group: on 0850 both 76 and 298 hold `76, 298, -, -`, and likewise 77/299, 78/300, 79/301, 538/541,
   539/542 and 540/543. Everywhere else, and on all of 0542, they are 0xFFFF. So the twin of a path is named here, not
   found by searching. u16[0] is 1 on TX paths, and u16[1] is 0x300 for LTE TX and 0x301 for NR TX. A twin's record is
@@ -455,6 +455,43 @@ So giving 0542 sub-band 1 also touches RES field 4, not cmn alone. That means th
 probably B28's if LTE should take sub-band 1 too. Open: what the pair id u16[12] indexes (it might be a calibration
 group; inference), so whether 0542's B rows take a new pair, as 0850's do, or reuse 12/13; and whether LTE on 0850
 ever reaches 298/300 without RES rows.
+
+#### Building it: `tools/res_subband.py` (2026-12-16)
+
+`res_subband.py BASE_MBN DONOR_MBN --output-dir DIR [--res RES_DAT]` does the above on any base, read off the donor.
+
+- **Matching paths.** Each base path of B28 / n28 (sub-band 4) is matched to a donor sub-band 0 path. The donor path
+  must have the same direction and bands, must name itself in 1.42 u16[2], and must have the most chain elements
+  equal to the base path's.
+- **cmn.** The twin goes after the base's last path. Its chain is the base path's own with the donor's 0 → 1
+  differences applied. An element the base chain lacks is inserted, unless the base uses that device on another
+  port, which is refused as different wiring.
+- **RES.** Records are added only to a band whose donor table lists twins, so for n28 only. The donor's A → B
+  differences are applied: the pair id step, the u16[14] flag (refused if the base's flag is not one the donor maps),
+  and the other columns where the donor maps a value one way.
+- **Checks.** The script checks that nothing else changed: other paths, the RES outside field 4, the route side
+  still reads (`Card`), and every record index is in range.
+
+With base 0542:
+
+- **0850, 0851 and 0852 give the same files.** Paths 73/74/77/79 get twins 218/219/220/221:
+  - 218: LNA 69 setting 01 → 04 and switch 51 06 → 05.
+  - 219: a plain copy.
+  - 220: PA 67 0a → 07, and switch 51 at 05 inserted after 110.
+  - 221: PA 0a → 07 and switch 51 06 → 05.
+  - n28's table grows from 12 + 2 records to 24 + 4. The pair ids of the twins are 0x0e / 0x0f, which 0542 does
+    not use. TX twins get flag d, u16[15] 0xc012 / 0xc112, and u16[24] 3 → 1.
+  - Output: cmn EFS `e58852d5…` (205 paths), res `812007d7…` on the stock RES, and `2fbd9003…` on top of a
+    `res_twca_routes.py` build (0850, `--ul-ca --lower-mimo --endc`), whose route side it keeps byte for byte.
+- **The other cards are refused**, each for a stated reason:
+  - 0550, 0551 and 0552 have the LNA on another port.
+  - 0682's TX flag is 6, where 0542's is f. Its LNA and PA settings (02, 09) also differ from 0850's.
+  - 0680 and 0681: no unique match.
+  - 0541, 0543, 0560–0566, 0600, 0650–0652, 0661, 0662, 0950 and 0951 also split NR band 41 or LTE B40. Which
+    2.4 / 2.6 entry belongs to which band is not written anywhere.
+  - The other 16 cards define no sub-bands.
+
+Not on the phone yet.
 
 ## 4. Seeing why the modem rejects something: F3 and QSH trace
 
