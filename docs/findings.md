@@ -685,7 +685,25 @@ copies its own `nvbk/oplusstanvbk.img` (1,110,016 B), attaches it to a loop devi
 So the app-only route is: build a patched dynamic image (done, `4ddfc4d3…`) and a patched copy of the module's
 static image (RF 3 sub-file; `oem_nvbk_patch.py` needs kind 0x01 support), serve both through loop devices from a
 post-fs-data module, and reboot. The modem then restores the twin calibration itself. Removing the module serves
-the stock bytes again on the next boot. Nothing has been built or installed for this yet.
+the stock bytes again on the next boot.
+
+**Built and rehearsed (2026-12-17 07:15).** `oem_nvbk_patch.py` now takes kind 0x01 records and `--rfid`. The static
+image is the module's with RF 3's 29623, 30007 and 30011 replaced (`8a09d47f…`; sub-file 3 SHA-256 `2f68b2c3…` →
+`c284f3f3…`; rebuilding with the stock files gives the module's image back byte for byte; nvbk_parser: 4 sub-files,
+200/200, `Verify: true`). `tools/nvbk_module/` is a KernelSU module (`build.sh` makes the zip) whose `post-mount.sh`
+serves both images. post-mount runs after every module's post-fs-data, so fix-signal-oneplus13 has already set
+its link. The rehearsal ran the script on the phone against a scratch by-name directory; both links ended on new
+loop devices that read back `4ddfc4d3…` and `8a09d47f…`, and the real links were untouched. Three traps, now
+handled in the script:
+
+- toybox `losetup` refuses backing paths of 64 bytes or more, but may still attach the device.
+- `losetup -f` can pick a loop device whose node ueventd has not created yet; nothing gets attached then. The
+  script picks an existing unused node, checks `backing_file` and size in sysfs, and makes its own node with
+  mknod instead of renaming the loop node.
+- The loop worker gets I/O errors on a backing file labelled `adb_data_file` or `shell_data_file`; `system_file`
+  (what the module directory uses) works. The script relabels its copy.
+
+Not installed yet.
 
 ## 4. Seeing why the modem rejects something: F3 and QSH trace
 

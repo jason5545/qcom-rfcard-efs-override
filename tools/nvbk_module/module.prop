@@ -1,0 +1,6 @@
+id=rfcard_nvbk
+name=RF card NV backup override
+version=v1
+versionCode=1
+author=jason5545
+description=Serves patched OPLUS NV backups (/oem/nvbk dynamic and static) to the modem through loop devices, so its boot-time RFNV restore brings in the twin sub-band calibration. No partition is written. Static needs fix-signal-oneplus13 v4.1.

@@ -3,9 +3,12 @@
 
   oem_nvbk_patch.py INPUT OUTPUT --stock-dir DIR --replacement-dir DIR \
     --items 29618,29620,29622,30006,30008,30010,30016 --report report.json
+  oem_nvbk_patch.py STATIC OUTPUT ... --items 29623,30007,30011 --rfid 3
 
-Stock and replacement files are named like EFS /nv/item_files/rfnv/00029620. Only the 0xF3
-record layout used by the phone's dynamic NV backup is accepted. The original descriptor hashes
+Stock and replacement files are named like EFS /nv/item_files/rfnv/00029620. Two item record
+layouts are accepted: 0xF3 (<u32 total><tag><u16 item><u32 size><u32 size><data>, 18-byte
+header) and 0x01 (<u32 total><tag><u16 item><u16 size><data>, 12-byte header, size < 64 KiB).
+--rfid limits the change to sub-files of that RF id (a static image has one per RF variant). The original descriptor hashes
 and stock bytes must match. Sector starts, sector counts, record counts and every unselected
 record stay unchanged; replacement records shrink or grow into the existing zero padding.
 
@@ -22,7 +25,20 @@ from pathlib import Path
 MAGIC = b"OEMNVBK\0"
 SECTOR = 512
 DESC_SIZE = 0x29
-ITEM_HEADER = 18
+HEADERS = {0xF3: 18, 0x01: 12}
+
+
+def item_data(rec):
+    """Header size and payload of an item record, after checking its size fields."""
+    kind, raw = rec["kind"], rec["raw"]
+    if kind not in HEADERS or rec["total"] < HEADERS[kind]:
+        raise ValueError(f"item {rec['item']}: record kind {kind:#x} is not supported")
+    head = HEADERS[kind]
+    data = raw[head:]
+    sizes = struct.unpack_from("<II", raw, 10) if kind == 0xF3 else struct.unpack_from("<H", raw, 10) * 2
+    if sizes != (len(data), len(data)):
+        raise ValueError(f"item {rec['item']}: size fields {sizes} do not match the payload ({len(data)})")
+    return head, data
 
 
 def records(raw):
@@ -75,10 +91,12 @@ def load_items(items, stock_dir, replacement_dir):
     return out
 
 
-def patch(image, items):
+def patch(image, items, rfid=None):
     before = subfiles(image, verify=True)
     matches = {item: [] for item in items}
     for sf in before:
+        if rfid is not None and sf["rfid"] != rfid:
+            continue
         for rec in sf["records"]:
             if rec["item"] in items:
                 matches[rec["item"]].append((sf["index"], rec["offset"]))
@@ -89,6 +107,8 @@ def patch(image, items):
     after = bytearray(image)
     report = []
     for sf in before:
+        if rfid is not None and sf["rfid"] != rfid:
+            continue
         selected = [rec for rec in sf["records"] if rec["item"] in items]
         if not selected:
             continue
@@ -99,17 +119,19 @@ def patch(image, items):
                 rebuilt += rec["raw"]
                 continue
             stock, replacement = items[item]
-            if rec["kind"] != 0xF3 or rec["total"] < ITEM_HEADER:
-                raise ValueError(f"item {item}: record kind {rec['kind']:#x} is not supported")
-            old = rec["raw"][ITEM_HEADER:]
-            sizes = struct.unpack_from("<II", rec["raw"], 10)
-            if sizes != (len(old), len(old)) or old != stock:
-                raise ValueError(f"item {item}: record data or size fields do not match the stock file")
-            head = bytearray(rec["raw"][:ITEM_HEADER])
-            struct.pack_into("<I", head, 0, ITEM_HEADER + len(replacement))
-            struct.pack_into("<II", head, 10, len(replacement), len(replacement))
+            size, old = item_data(rec)
+            if old != stock:
+                raise ValueError(f"item {item}: record data does not match the stock file")
+            head = bytearray(rec["raw"][:size])
+            struct.pack_into("<I", head, 0, size + len(replacement))
+            if rec["kind"] == 0xF3:
+                struct.pack_into("<II", head, 10, len(replacement), len(replacement))
+            else:
+                if len(replacement) > 0xFFFF:
+                    raise ValueError(f"item {item}: {len(replacement)} bytes do not fit a 0x01 record")
+                struct.pack_into("<H", head, 10, len(replacement))
             rebuilt += head + replacement
-            report.append({"item": item, "sub_file": sf["index"], "rfid": sf["rfid"],
+            report.append({"item": item, "sub_file": sf["index"], "rfid": sf["rfid"], "kind": rec["kind"],
                            "record_offset": sf["begin"] + rec["offset"],
                            "old_bytes": len(old), "new_bytes": len(replacement),
                            "old_sha256": hashlib.sha256(old).hexdigest(),
@@ -127,7 +149,7 @@ def patch(image, items):
     return bytes(after), report
 
 
-def verify(before_image, after_image, items):
+def verify(before_image, after_image, items, rfid=None):
     before = subfiles(before_image, verify=True)
     after = subfiles(after_image, verify=True)
     if len(before) != len(after):
@@ -142,8 +164,8 @@ def verify(before_image, after_image, items):
             item = old_rec["item"]
             if old_rec["kind"] != new_rec["kind"] or item != new_rec["item"]:
                 raise ValueError(f"sub-file {old_sf['index']}: record identity changed")
-            if item in items:
-                if new_rec["raw"][ITEM_HEADER:] != items[item][1]:
+            if item in items and (rfid is None or old_sf["rfid"] == rfid):
+                if item_data(new_rec)[1] != items[item][1]:
                     raise ValueError(f"item {item}: replacement did not read back")
             elif old_rec["raw"] != new_rec["raw"]:
                 raise ValueError(f"item {item}: unselected record changed")
@@ -159,6 +181,7 @@ def main():
     parser.add_argument("--stock-dir", required=True, type=Path)
     parser.add_argument("--replacement-dir", required=True, type=Path)
     parser.add_argument("--items", required=True, help="comma-separated decimal or 0x-prefixed NV item ids")
+    parser.add_argument("--rfid", type=lambda v: int(v, 0), help="only change sub-files of this RF id")
     parser.add_argument("--report", type=Path)
     args = parser.parse_args()
     if args.input.resolve() == args.output.resolve():
@@ -168,8 +191,8 @@ def main():
         parser.error("duplicate item id")
     items = load_items(ids, args.stock_dir, args.replacement_dir)
     before = args.input.read_bytes()
-    after, changes = patch(before, items)
-    verify(before, after, items)
+    after, changes = patch(before, items, args.rfid)
+    verify(before, after, items, args.rfid)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_bytes(after)
     result = {"input": str(args.input), "output": str(args.output),
