@@ -786,7 +786,9 @@ files on the phone probably send sub-band 1 to a switch port with nothing for it
 on 218 / 219, no crash) says nothing about whether a signal gets through. It may also cost FET's 9435, which the stock
 cmn received on path 73. Whether 0542's board has 0543's second filter fitted at all cannot be read from the files. The
 calibration does not depend on the donor: twins 218–221 are the same and both NV backups come out byte for byte alike, so
-changing the donor means writing cmn and res only. RFCard Studio keeps 0850 for 0542 (`KEPT_DONORS`) until that is decided.
+changing the donor means writing cmn and res only. Jason chose 0543 the same day: RFCard Studio takes, of the donors with
+the card's B28 front end, the one that shares most of its paths, which for 0542 is 0543 (cmn `003c8662…`, res `6d7ebcc1…` on
+the RES above). 0541 gives the same files.
 
 **The calibration side** (`SubbandCheck`, `SubbandCal`) names no item, variant or phone. It takes every VTNV file in the
 backups, finds the static variant from EFS, and requires: calibration on band 28 for every path and technology the cmn says
