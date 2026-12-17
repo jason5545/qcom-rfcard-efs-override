@@ -879,6 +879,11 @@ def main():
              "else --nrca-bands (default the EN-DC NR bands); UL CA records only with --ul-ca",
     )
     parser.add_argument("--nrca-bands", nargs="+", type=int)
+    parser.add_argument(
+        "--endc-nrca-donor", nargs="+", type=Path, default=[], dest="endc_nrca_donors",
+        help="cards that give EN-DC and NR-CA combos only, after every donor: no LTE CA comes from them and the LTE "
+             "build does not change, as RFCard Studio's 'More cards, EN-DC and NR-CA only'",
+    )
     args = parser.parse_args()
     if (args.marker_index is None) != (args.marker_sha is None):
         parser.error("--marker-index and --marker-sha must be used together")
@@ -886,6 +891,8 @@ def main():
     base = read_card(args.base)
     base_raw = base["raw"]
     donors = [(base_card_id(path), read_card(path)["raw"]) for path in args.donor]
+    five_g_only = [(base_card_id(path), read_card(path)["raw"]) for path in args.endc_nrca_donors]
+    five_g_donors = donors + five_g_only
     if build_dat(base_raw, base["dat"][1]) != base["dat"]:
         raise SystemExit("base DAT round trip failed")
     if rebuild_segment(base["header"], base["items"], base["trailer"],
@@ -898,7 +905,7 @@ def main():
     base_lna = lna_ports(card_cmn(base))
     qam = ul_qam_indexes(base["records"])
     # Descriptors are copied from the donor as they are, so they must be in the base card's layout (rf_descriptor).
-    for card_id, donor_raw in donors:
+    for card_id, donor_raw in five_g_donors:
         if len(route_node_tables(donor_raw)[1][0]) != len(base_descriptors[0]):
             raise SystemExit(f"donor {card_id}: its route descriptors are not in the base card's layout")
 
@@ -1145,7 +1152,7 @@ def main():
     endc_nr_bands = endc_bands(args.endc_nr_bands, DEFAULT_NR_BANDS)
     if args.endc:
         reports = []
-        for card_id, donor_raw in donors:
+        for card_id, donor_raw in five_g_donors:
             try:
                 new_raw, report = add_endc(new_raw, base_raw, donor_raw, card_cmn(base),
                                            endc_lte_bands, endc_nr_bands, args.lower_mimo)
@@ -1167,7 +1174,7 @@ def main():
     if args.nrca:
         nrca_bands = tuple(args.nrca_bands) if args.nrca_bands else None if every else tuple(DEFAULT_NR_BANDS)
         reports = []
-        for card_id, donor_raw in donors:
+        for card_id, donor_raw in five_g_donors:
             try:
                 new_raw, report = add_nrca(new_raw, base_raw, donor_raw, card_cmn(base), nrca_bands, args.ul_ca)
             except ValueError as error:

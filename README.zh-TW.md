@@ -71,7 +71,7 @@ EFS 的 `/rfc/rffe_scan/rffe_scan.dat` 開頭有 7 個 word 的標頭，裡面�
 1. 架 diag：電腦跑 `relay.py`，`adb reverse tcp:2500 tcp:2500`，手機跑 `diag_socket_log`。
 2. 產生 EFS 格式的檔案：
    - `extract_rfcard.py` 取出原廠的 res、cmn，第一次先用這組測。
-   - 要加組合的話，用 `res_twca_routes.py` 產生修改版 res，再用 `dat_to_efs.py` 轉成 EFS 格式。加 `--targets all` 就是其他卡有的組合全部拿，EN-DC 也不限頻段（RFCard Studio 1.2.0 起的做法）。
+   - 要加組合的話，用 `res_twca_routes.py` 產生修改版 res，再用 `dat_to_efs.py` 轉成 EFS 格式。加 `--targets all` 就是其他卡有的組合全部拿，EN-DC 也不限頻段（RFCard Studio 1.2.0 起的做法）。加 `--endc-nrca-donor 卡片…` 會在其他卡之後，另外從這些卡只拿 EN-DC 和 NR-CA，LTE CA 不變（RFCard Studio 1.4.0「其他手機的卡片」的做法）。
 3. 用 `efs_rw.py put` 寫入兩個檔，工具會讀回比對雜湊並 sync。
 4. 用 `mss_restart.sh` 只重啟數據機。手機、Wi-Fi、adb 都不會斷。
 5. 確認兩張卡大約 20 秒內回到服務中，再用 `capture_b0cd.sh` 錄 0xB0CD（會開關一次飛航模式），交給 uecapabilityparser 看筆數。
