@@ -53,11 +53,17 @@ from res_twca_routes import base_card_id, card_cmn
 LTE, NR = 8, 19
 NOT_SPLIT = 4
 SUPPORTED = {(LTE, 27), (NR, 13)}  # cmn band numbers of B28 and n28
+# B28's EARFCNs and B28 / n28's kHz, per direction (3GPP TS 36.101 / 38.101-1): what a 2.4 / 2.6 entry spans names its band
+B28_EARFCN = ((9210, 9659), (27210, 27659))
+B28_KHZ = ((703000, 748000), (758000, 803000))
 RECORD_42 = 60
-RECORD_4 = 104
 NONE16 = 0xFFFF
-# RES field 4: (path tables, per-band index lists) per technology
-RES_TABLES = {LTE: (30, 21), NR: (33, 24)}
+# RES field 4 per modem generation: the record size, and (path tables, per-band index lists) per technology. The columns
+# the sub-bands touch are the same u16s in both.
+RES_LAYOUTS = (
+    {"record": 104, LTE: (30, 21), NR: (33, 24)},  # SM8750 (OnePlus 13)
+    {"record": 96, LTE: (33, 22), NR: (36, 25)},   # SM8850 (OnePlus 15, Ace 6T)
+)
 
 
 # ---------------------------------------------------------------- protobuf entries
@@ -252,8 +258,40 @@ class Cmn:
         return join(self.top)
 
 
+def span(entry, low, high):
+    """(lowest, highest) of a 2.4 / 2.6 entry's ranges."""
+    ranges = [{x[0]: x[2] for x in entries(e[2])} for e in entries(entry[2]) if e[0] == 2]
+    return min(r.get(low, 0) for r in ranges), max(r.get(high, 0) for r in ranges)
+
+
+def b28_fields(f2):
+    """The 2.3-2.6 entries of B28 and n28 in a cmn's field 2, whatever else it splits.
+
+    2.3 / 2.5 name their band. 2.4 gives EARFCNs and 2.6 kHz, so the span does. NR band 41 (SUL on the same uplink,
+    0300 / 0400 / 0541) has a 2.6 entry of its own with n28's uplink bytes; one of the two is taken. Checked on
+    OnePlus 15: 0305 (splits B41 only) given these entries has byte for byte the 2.3-2.6 of 0306, which splits both."""
+    out = []
+    for e in f2:
+        if e[0] in (3, 5):
+            tech = LTE if e[0] == 3 else NR
+            keep = (tech, {x[0]: x[2] for x in entries(e[2])}.get(2, 0)) in SUPPORTED
+        elif e[0] == 4:
+            keep = span(e, 1, 2) in B28_EARFCN
+        elif e[0] == 6:
+            keep = span(e, 2, 3) in B28_KHZ and all(o[3] != e[3] for o in out if o[0] == 6)
+        else:
+            keep = False
+        if keep:
+            out.append(e)
+    counts = collections.Counter(e[0] for e in out)
+    if any(counts[n] != 2 for n in (3, 4, 5, 6)):
+        raise SystemExit(f"donor's B28 / n28 entries in field 2.3-2.6 are {dict(counts)}, not two of each")
+    return out
+
+
 def match_donor_path(base, path, donor, donor_twins, split):
-    """The donor's sub-band 0 path that plays this base path's part: same direction and bands, most equal elements."""
+    """The donor's sub-band 0 path that plays this base path's part: same direction and bands, most equal elements.
+    Donor paths that match equally are one answer when they give the twin the same chain."""
     def key_bands(card, p):
         return sorted((t, b) for t, b, _ in card.bands(p))
 
@@ -273,11 +311,20 @@ def match_donor_path(base, path, donor, donor_twins, split):
     if not scored:
         raise SystemExit(f"base path {path}: no donor sub-band 0 path with its direction and bands")
     scored.sort(reverse=True)
-    if len(scored) > 1 and scored[0][0] == scored[1][0]:
-        raise SystemExit(f"base path {path}: donor paths {[d for _, d in scored]} match it equally")
     if scored[0][0] == 0:
         raise SystemExit(f"base path {path}: no donor path shares a chain element with it")
-    return scored[0][1]
+    best = [d for n, d in scored if n == scored[0][0]]
+    if len(best) > 1:
+        chain = lambda card, p: card.e44[card.index[p]][2]
+        outcomes = set()
+        for d in best:
+            try:
+                outcomes.add(twin_chain(chain(base, path), chain(donor, d), chain(donor, donor_twins[d]))[0])
+            except SystemExit as refused:
+                outcomes.add(str(refused))
+        if len(outcomes) > 1 or isinstance(next(iter(outcomes)), str):
+            raise SystemExit(f"base path {path}: donor paths {best} match it equally and give different twins")
+    return best[0]
 
 
 def twin_chain(base_chain_raw, donor_a_raw, donor_b_raw):
@@ -326,11 +373,11 @@ def add_cmn_sub_bands(base_raw, donor_raw):
     split = donor.split_bands()
     if not split:
         raise SystemExit("donor cmn defines no sub-bands (field 2.3 / 2.5)")
-    if set(split) != SUPPORTED:
-        # Which 2.4 / 2.6 entry belongs to which band is not written anywhere; only the B28 + n28 set is known.
-        raise SystemExit(f"donor splits {sorted(split)}, not exactly B28 + n28 {sorted(SUPPORTED)}")
-    if any(e[0] in (3, 4, 5, 6) for e in base.f2):
-        raise SystemExit("base cmn already has fields 2.3-2.6")
+    if not SUPPORTED <= set(split):
+        raise SystemExit(f"donor splits {sorted(split)}, not both B28 and n28 {sorted(SUPPORTED)}")
+    split = {k: split[k] for k in split if k in SUPPORTED}
+    if SUPPORTED & set(base.split_bands()):
+        raise SystemExit("base cmn already splits B28 or n28")
     donor_twins = donor.twins()
     split_keys = set(split)
     plan = []
@@ -369,7 +416,8 @@ def add_cmn_sub_bands(base_raw, donor_raw):
         chain, changes = twin_chain(base.e44[i][2], donor.e44[donor.index[d]][2],
                                     donor.e44[donor.index[d_twin]][2])
         new44.append(new_entry(44, 2, chain))
-        report.append({"path": path, "twin": twin, "donor": d, "donor_twin": d_twin, "chain_changes": changes})
+        report.append({"path": path, "twin": twin, "donor": d, "donor_twin": d_twin, "chain_changes": changes,
+                       "same_chain": base.e44[i][2] == donor.e44[donor.index[d]][2]})
     setv(base.f42_entry, bytes(records) + b"".join(new_records))
 
     last31 = max(i for i, e in enumerate(base.f31) if e[0] == 2)
@@ -380,9 +428,11 @@ def add_cmn_sub_bands(base_raw, donor_raw):
         last = max(i for i, e in enumerate(base.inner) if e[0] == number)
         base.inner[last + 1:last + 1] = new
 
-    donor_part = [list(e) for e in donor.f2 if e[0] in (3, 4, 5, 6)]
-    at = max((i for i, e in enumerate(base.f2) if e[0] < 3), default=-1) + 1
-    base.f2[at:at] = donor_part
+    # Fields stay in number order, B28's entries ahead of what the base splits itself, as the stock cards have them.
+    donor_part = b28_fields(donor.f2)
+    for number in (3, 4, 5, 6):
+        at = max((i for i, e in enumerate(base.f2) if e[0] < number), default=-1) + 1
+        base.f2[at:at] = [list(e) for e in donor_part if e[0] == number]
     return base.serialize(), split, twins, report
 
 
@@ -398,9 +448,31 @@ def band_key(entry21):
     return tech, band
 
 
-def band_tables(f4, tech):
-    """{(technology, band): (index entry of 4.21 / 4.24, path table entry of 4.30 / 4.33)} in their shared order."""
-    table_no, index_no = RES_TABLES[tech]
+def res_layout(f4):
+    """The RES_LAYOUTS entry whose index lists are keyed by the technology they stand for, one per path table."""
+    def fits(layout):
+        for tech in (LTE, NR):
+            table_no, index_no = layout[tech]
+            parents = [e for e in f4 if e[0] == index_no and e[1] == 2]
+            if len(parents) != 1:
+                return False
+            try:
+                keys = [band_key(e[2]) for e in entries(parents[0][2]) if e[0] == 2]
+            except (ValueError, TypeError, SystemExit):
+                return False
+            if not keys or any(t != tech for t, _ in keys) or len(keys) != sum(e[0] == table_no for e in f4):
+                return False
+        return True
+
+    found = [layout for layout in RES_LAYOUTS if fits(layout)]
+    if len(found) != 1:
+        raise SystemExit("RES field 4 has none of the known layouts")
+    return found[0]
+
+
+def band_tables(f4, tech, layout):
+    """{(technology, band): (index list entry, path table entry)} in their shared order."""
+    table_no, index_no = layout[tech]
     index_parent = only(f4, index_no)
     items = [e for e in entries(index_parent[2]) if e[0] == 2]
     tables = [e for e in f4 if e[0] == table_no]
@@ -409,13 +481,49 @@ def band_tables(f4, tech):
     return index_parent, {band_key(item[2]): k for k, item in enumerate(items)}, tables
 
 
-def table_records(table_entry):
+def table_records(table_entry, size):
     out = {}
     for e in entries(table_entry[2]):
-        if e[1] != 2 or len(e[2]) % RECORD_4:
-            raise ValueError("path table sub-field is not a list of 104-byte records")
-        out[e[0]] = [list(struct.unpack_from("<52H", e[2], i * RECORD_4)) for i in range(len(e[2]) // RECORD_4)]
+        if e[1] != 2 or len(e[2]) % size:
+            raise ValueError(f"path table sub-field is not a list of {size}-byte records")
+        out[e[0]] = [list(struct.unpack_from(f"<{size // 2}H", e[2], i * size)) for i in range(len(e[2]) // size)]
     return out
+
+
+def twins_follow_runs(rows, twins):
+    """How the donor places its twins: True where each run of one path's records is followed by its twin's (SM8750's
+    0850: A A a a B B b b), False where a whole block is followed by its twins (SM8850's 0360: A A B B a a b b)."""
+    i = next(i for i, r in enumerate(rows) if r[4] in twins)
+    j = i
+    while j < len(rows) and rows[j][4] == rows[i][4]:
+        j += 1
+    return j < len(rows) and rows[j][4] == twins[rows[i][4]]
+
+
+def record_groups(rows, rx_rows, by_run):
+    """Rows as consecutive groups [start, end) after each of which its twins go. A block is the rows whose u16[8] /
+    u16[9] name each other's: those of one pair of antennas. A TX row belongs to the RX block it names."""
+    def runs(keys):
+        out, i = [], 0
+        while i < len(keys):
+            j = i
+            while j < len(keys) and keys[j] == keys[i]:
+                j += 1
+            out.append((i, j))
+            i = j
+        return out
+
+    if by_run:
+        return runs([r[4] for r in rows])
+    block, start, reach = [], 0, 0
+    for i, r in enumerate(rx_rows):
+        if i > reach:
+            start = i
+        reach = max([reach, i] + [r[c] for c in (8, 9) if r[c] != NONE16])
+        block.append(start)
+    if rows is rx_rows:
+        return runs(block)
+    return runs([(block[r[8]] if r[8] != NONE16 else None, r[13] >> 8) for r in rows])
 
 
 def donor_rules(records, twins):
@@ -438,7 +546,7 @@ def donor_rules(records, twins):
         for a, b in pairs:
             flags[a[14] >> 12].add(b[14] >> 12)
         maps = {}
-        for col in range(52):
+        for col in range(len(rows[0])):
             if col in (4, 8, 9, 12, 14):
                 continue
             seen = collections.defaultdict(set)
@@ -458,20 +566,24 @@ def add_res_twins(raw, donor_raw, split, base_twins, donor_twins):
     f4_entry = only(top, 4)
     f4 = entries(f4_entry[2])
     donor_f4 = entries(only(entries(donor_raw), 4)[2])
+    layout4 = res_layout(f4)
+    if res_layout(donor_f4) is not layout4:
+        raise SystemExit("the donor's RES field 4 has another layout")
+    size = layout4["record"]
     report = []
     used12 = set()
     for e in f4:
-        if e[0] in (30, 31, 32, 33):
-            for rows in table_records(e).values():
+        if layout4[LTE][0] <= e[0] <= layout4[NR][0]:
+            for rows in table_records(e, size).values():
                 used12 |= {r[12] for r in rows}
     for (tech, band) in sorted(split):
-        if tech not in RES_TABLES:
+        if tech not in layout4:
             continue
-        index_parent, order, tables = band_tables(f4, tech)
-        _, donor_order, donor_tables = band_tables(donor_f4, tech)
+        index_parent, order, tables = band_tables(f4, tech, layout4)
+        _, donor_order, donor_tables = band_tables(donor_f4, tech, layout4)
         if (tech, band) not in order or (tech, band) not in donor_order:
             continue
-        donor_records = table_records(donor_tables[donor_order[(tech, band)]])
+        donor_records = table_records(donor_tables[donor_order[(tech, band)]], size)
         donor_listed = {r[4] for rows in donor_records.values() for r in rows}
         if not donor_listed & set(donor_twins.values()):
             report.append({"technology": tech, "band": band, "records": "left as they are: the donor's table "
@@ -479,7 +591,8 @@ def add_res_twins(raw, donor_raw, split, base_twins, donor_twins):
             continue
         rules = donor_rules(donor_records, donor_twins)
         table = tables[order[(tech, band)]]
-        records = table_records(table)
+        records = table_records(table, size)
+        by_run = twins_follow_runs(donor_records[1], donor_twins)
         rx_new, rx_twin = None, None
         new_tables = {}
         added = {}
@@ -487,21 +600,17 @@ def add_res_twins(raw, donor_raw, split, base_twins, donor_twins):
             rows = records[sub]
             rule = rules.get(sub)
             new_index, twin_index, layout = {}, {}, []
-            i = 0
-            while i < len(rows):
-                j = i
-                while j < len(rows) and rows[j][4] == rows[i][4]:
-                    j += 1
+            for i, j in record_groups(rows, records[1], by_run):
                 for k in range(i, j):
                     new_index[k] = len(layout)
                     layout.append(("a", k))
-                if rows[i][4] in base_twins:
+                for k in range(i, j):
+                    if rows[k][4] not in base_twins:
+                        continue
                     if rule is None:
                         raise SystemExit(f"band {band}: the donor has no rule for sub-table {sub}")
-                    for k in range(i, j):
-                        twin_index[k] = len(layout)
-                        layout.append(("b", k))
-                i = j
+                    twin_index[k] = len(layout)
+                    layout.append(("b", k))
             # TX records index the RX records; RX records index their own table.
             ref_new, ref_twin = (new_index, twin_index) if sub == 1 else (rx_new, rx_twin)
             if ref_new is None:
@@ -545,7 +654,7 @@ def add_res_twins(raw, donor_raw, split, base_twins, donor_twins):
                 rx_new, rx_twin = new_index, twin_index
         tbl = entries(table[2])
         for e in tbl:
-            setv(e, b"".join(struct.pack("<52H", *r) for r in new_tables[e[0]]))
+            setv(e, b"".join(struct.pack(f"<{size // 2}H", *r) for r in new_tables[e[0]]))
         setv(table, join(tbl))
         # The band's index lists point at RX records.
         parent = entries(index_parent[2])
@@ -580,9 +689,14 @@ def check(base_cmn, new_cmn, base_res, new_res, donor_cmn, twins, split):
     old, new, donor = Cmn(base_cmn), Cmn(new_cmn), Cmn(donor_cmn)
     assert new.paths == old.paths + sorted(twins.values()), "path list"
     assert new.paths == sorted(new.paths), "path list order"
-    assert new.twins() == twins, "1.42 sub-band groups"
-    assert [e for e in new.f2 if e[0] in (3, 4, 5, 6)] and \
-        [e[3] for e in new.f2 if e[0] in (3, 4, 5, 6)] == [e[3] for e in donor.f2 if e[0] in (3, 4, 5, 6)], "field 2"
+    assert new.twins() == {**old.twins(), **twins}, "1.42 sub-band groups"
+    added = [e[3] for e in b28_fields(donor.f2)]
+    assert [e[3] for e in b28_fields(new.f2)] == added, "field 2: B28 / n28"
+    rest = [e[3] for e in new.f2]
+    for raw in added:
+        rest.remove(raw)
+    assert rest == [e[3] for e in old.f2], "field 2: the base's own entries"
+    assert [e[0] for e in new.f2] == sorted(e[0] for e in new.f2), "field 2 order"
     for path in old.paths:
         if path in twins:
             continue
@@ -601,12 +715,13 @@ def check(base_cmn, new_cmn, base_res, new_res, donor_cmn, twins, split):
     f4 = entries(only(entries(new_res), 4)[2])
     old_f4 = entries(only(entries(base_res), 4)[2])
     changed = [k for k, (a, b) in enumerate(zip(old_f4, f4)) if a[3] != b[3] and join([a]) != join([b])]
-    for tech in RES_TABLES:
-        table_no, _ = RES_TABLES[tech]
+    layout4 = res_layout(f4)
+    for tech in (LTE, NR):
+        table_no, _ = layout4[tech]
         for e in f4:
             if e[0] != table_no:
                 continue
-            records = table_records(e)
+            records = table_records(e, layout4["record"])
             n_rx = len(records.get(1, []))
             for sub, rows in records.items():
                 for r in rows:
@@ -661,6 +776,10 @@ def main():
     for r in res_report:
         print(f"RES {'LTE' if r['technology'] == LTE else 'NR'} band {r['band']}: "
               + (str(r.get("added_records")) if "added_records" in r else r["records"]))
+    same = sum(t["same_chain"] for t in cmn_report)
+    print(f"{same} of {len(cmn_report)} base paths have the donor path's chain byte for byte"
+          + ("" if same == len(cmn_report) else ": this donor is another front end, so its sub-band 1 settings may be "
+             "wrong here (docs/findings.md, leave-one-out)"))
     print(f"cmn {sha(efs(cmn_dat))[:8]}…  res {sha(efs(res_dat))[:8]}…  -> {out}/{prefix}-*.dat")
 
 

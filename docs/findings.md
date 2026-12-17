@@ -528,8 +528,8 @@ With base 0542:
   - 0550, 0551 and 0552 have the LNA on another port.
   - 0682's TX flag is 6, where 0542's is f. Its LNA and PA settings (02, 09) also differ from 0850's.
   - 0680 and 0681: no unique match.
-  - 0541, 0543, 0560–0566, 0600, 0650–0652, 0661, 0662, 0950 and 0951 also split NR band 41 or LTE B40. Which
-    2.4 / 2.6 entry belongs to which band is not written anywhere.
+  - 0541, 0543, 0560–0566, 0600, 0650–0652, 0661, 0662, 0950 and 0951 also split another band. They were refused on
+    2026-12-16 because no field says which 2.4 / 2.6 entry is whose. The ranges do say it; see "Any card, any phone".
   - The other 16 cards define no sub-bands.
 
 **On the phone (2026-12-16 20:12): the modem crash-looped on missing calibration.** The build went on top of
@@ -736,6 +736,64 @@ restart the app showed the calibration active, and with the sub-bands on, its bu
 Two things the device run found: a donor has to pass the RES side too, and a sub-band cmn has to be compared
 decompressed (the Python-written one and the app's differ in their zlib bytes), or the app does not see the pair in
 place and would let the calibration be removed under it.
+
+#### Any card, any phone: what the files say by themselves (2026-12-17)
+
+`res_subband.py` and RFCard Studio no longer need a donor that splits exactly B28 and n28, or an SM8750 RES. For 0542 on
+0850 both still write the same files (cmn `e58852d5…`, res `812007d7…` on the stock RES; NV backups `4ddfc4d3…`,
+`8a09d47f…`).
+
+- **Field 2.3–2.6.** A 2.4 entry spans EARFCNs and a 2.6 entry kHz, so the span names the band: B28 is 9210–9659 /
+  27210–27659, B28 / n28 is 703–748 / 758–803 MHz. On every card read (OnePlus 13, 15, Ace 6T) B28 + n28 is two entries of
+  each field. cmn NR band 41 (its number, not n41) has a 2.6 entry with n28's uplink range. Added to a card that splits
+  LTE band 40 itself (EARFCN 39650–41589, so B41), they go ahead of its own entries within each field, as on the stock cards.
+- **RES on SM8850** (OnePlus 15, Ace 6T): path tables 4.33 / 4.36 with 96-byte records, index lists 4.22 / 4.25. The u16s
+  used here are in the same places. Twins follow a whole antenna block (A A B B a a b b), not each path's run as on 0850.
+  Check: the stock twins were taken out of a card's n28 table and put back with the tool. On OnePlus 15 and Ace 6T every
+  card that was not refused came back byte for byte. On OnePlus 13 0651 and 0850–0852 did not: they differ on a second
+  instance of a path (0850's 542) or on row order, which 0542 has no case of.
+- **OnePlus 16** (PYB110): nine of the ten cards that read split B28 and n28 as shipped; only 0660 does not. Its cmn has another layout
+  (1.42 is the chain) and is not handled.
+
+**Which donor to trust.** Leave-one-out: every card that splits B28 itself was given its sub-band 1 chains from each other
+card, and the result compared with its stock ones.
+
+| Firmware | Donor has the same chain on every B28 / n28 path | Donor only partly alike |
+|---|---|---|
+| OnePlus 13 | 29 right, 0 wrong | 24 right, 42 wrong |
+| OnePlus 15 | 93 right, 0 wrong | 12 right, 185 wrong |
+| Ace 6T | 48 right, 0 wrong | none |
+
+(Pairs of cards; many cards are siblings, so the pairs fall into 19 groups.) So passing the script's checks is not enough:
+a donor counts only when all the base's B28 / n28 chains are its own byte for byte. RFCard Studio installs nothing from
+another. Cards without the split that have such a donor: 0540 / 0542 (0541, 0543), 0840–0843 (0850–0852), and Ace 6T's
+0350 / 0355 (0351–0353). None on OnePlus 15: 0301–0305 match no card's front end.
+
+**0542's donor was the wrong kind.** 0850 matches 0542 on two of its four B28 paths and shares 10 of 0542's 184 distinct
+chains. 0543 shares all 184 and has the same ports; what it has and 0542 has not is paths 75, 78, 81 and 82, the sub-band 1
+ones. The settings differ:
+
+| | From 0850 (on the phone since 2026-12-17 07:24) | From 0543 / 0541 |
+|---|---|---|
+| Switch 51 | 05 | 01 |
+| LNA 69 | 04 | 02 |
+| PA 67 | 07 | 09 |
+| Switch on LTE TX (77) | added | none |
+| cmn / res (stock RES) | `e58852d5…` / `812007d7…` | `003c8662…` / `8d69781f…` |
+
+No path of 0542 or 0543 uses switch 51 at 05. On 0850 that state is B28's upper half, and 01 is cmn LTE band 12. So the
+files on the phone probably send sub-band 1 to a switch port with nothing for it, and what the 07:24 trace shows (9435 tuned
+on 218 / 219, no crash) says nothing about whether a signal gets through. It may also cost FET's 9435, which the stock
+cmn received on path 73. Whether 0542's board has 0543's second filter fitted at all cannot be read from the files. The
+calibration does not depend on the donor: twins 218–221 are the same and both NV backups come out byte for byte alike, so
+changing the donor means writing cmn and res only. RFCard Studio keeps 0850 for 0542 (`KEPT_DONORS`) until that is decided.
+
+**The calibration side** (`SubbandCheck`, `SubbandCal`) names no item, variant or phone. It takes every VTNV file in the
+backups, finds the static variant from EFS, and requires: calibration on band 28 for every path and technology the cmn says
+the card serves it on; EFS holding the dynamic backup's copy (or the built one) of each item it changes, which shows the modem
+restores from there; and room in the sub-file. Room was no problem: zlib level 9 packs the files smaller than the backups
+have them, so a build shrinks by 3.5–5 kB. That held for the OnePlus 13's two backups and all eleven variants of the static
+backup in the CPH2653 16.0.10.600 OTA. The OTAs of PLK110, PLR110, PYB110 and CPH2747 carry no `oplusstanvbk`.
 
 ## 4. Seeing why the modem rejects something: F3 and QSH trace
 
