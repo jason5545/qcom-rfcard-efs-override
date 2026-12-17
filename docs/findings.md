@@ -1033,6 +1033,25 @@ service and no crash in the first minutes. Reception on 9435 was not measured.
   OnePlus 13 cards with the pair, 0680 and 0681, put it on other antenna paths (elements 264, 265, 266), which 0542's low bands
   do not use. Whether a switch state exists that passes both is unknown.
 
+**Photos of the China board: two empty footprints next to the low-band module (2026-12-18).** The RF parts sit on the upper board of
+the stack, 3AA569. [WekiHome's teardown](https://www.youtube.com/watch?v=wJgNwn2YnHM) (4:10-4:45, in 4K) shows it without its shields on a
+China phone: label 23821 (PJZ110's project number), board 3AA569-0, low-band module marked 77052B, two modules marked 77058L. The
+internal photos of the US CPH2655 in its FCC filing show 3AA569-C1, with the same outline and module places.
+
+- Between 77052B and the 77058L beside it the China board has two parts and, above and below them, two groups of nine bare pads with
+  solder, about 1.3 x 1.7 mm and 1.5 x 1.1 mm: the size and pad pattern of a duplexer. Both the top view and the angled one show them.
+  On the US board the same two places look filled with dark parts (that photo is coarse).
+- **28B is an external part on every OnePlus 13 card of this module.** Qorvo's data sheet of a relative, the
+  [QM77063](https://www.qorvo.com/products/p/QM77063) (rev 3.0, registers on pp. 19-27), has filters for some bands inside and ports for external
+  duplexers: antenna (LB_TRX), PA output (LB_TXOUT) and LNA input (LNA_AUX). Its codes are not this module's, but the cards show the same
+  division. 28A, B5 / B26, B8 and B12 have one code each on all 31 cards. 28B, B13 and some cards' B20 move among switch 01 / 02 / 05, PA 07 / 08 / 09 and LNA 02 / 03 / 04: three external ports.
+- 0542 uses one of the three, for B20 (switch 02, PA 08, LNA 03). 0543 adds 28B on 01 / 09 / 02, which is dead on this phone. That leaves
+  two external ports unused on a China board, as many as the empty footprints.
+
+So the 28B duplexer is most likely not fitted on the China OnePlus 13, and with that 9560 has no uplink by any setting. The pads
+carry no names: which of the two is 28B is not known, and neither is whether the India board fills it (no photo without shields was
+found). Trying 0850's port (05) for the uplink is not worth it: no card of this board, 0540-0543, uses it.
+
 **The B28 limit outside the RF card.** Before that test the modem never tuned to 9560: its band scans of B28 covered
 756.8-789.3 MHz, 28A. `/nv/item_files/modem/lte/ML1/update_band_range` limits LTE bands: `<u32 count>` and three
 `<u32 band><u32 first><u32 last>` entries, 40 bytes; here 1, 28, 9210, 9510. The modem restores it at each start from the
