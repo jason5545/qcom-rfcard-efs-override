@@ -992,9 +992,19 @@ Each card in turn as the base, alone and merged: 1,156 builds on the 34 cards of
 33 of the China `modemfirmware.img` (no 1381), no failure, and the sampled builds are byte for byte the Kotlin port's.
 The OnePlus 13's 1,849 builds did not change. Nothing was written to a myron.
 
-Every SM8850 card read (34 myron, 64 OnePlus 15, 20 OnePlus 15R / Ace 6T) also carries `/rfc/device_lut/lut_pid…_mid…_rev….dat`
-items next to res and cmn; no OnePlus 13 card does. The override writes res and cmn only. Whether the modem still reads
-the tables from the MBN then is not known.
+**The other files in SM8850 and SM8975 cards.** Every such card read (34 myron, 64 OnePlus 15, 20 OnePlus 15R / Ace 6T,
+10 OnePlus 16) also carries small EFS files (MCFG item type 26): `/rfc/device_lut/lut_pid…_mid…_rev….dat`, which names the settings file for a
+part by product, manufacturer and revision ID, and `/rfc/device_settings/….dat`, the settings. Card 1315 has 28 of each. No
+OnePlus 13 card has any. The override does not write them, and does not need to:
+
+- The modem loads the whole MBN with the override in place too. In the OnePlus 13's restart captures with a stock and a
+  modified pair in EFS, `mcfg_ddr.c` loads `rf_config_0542_0_0.mbn`, res and cmn are then read from EFS, every RF device is
+  created, and only after that is the MBN unloaded.
+- `rfdevice_efs_utils.cpp`, which reads the device files, falls back one file at a time: "read efs failed, try to read from
+  ddr", "ddr" being that loaded MBN. The string is in the modem of all five phones (SM8750, SM8850, SM8975).
+
+Copies in EFS would win over a later firmware's. The fallback itself has not been seen in a trace: the OnePlus 13 has no
+such file, and, as far as we know, no override has been written to a phone that has them.
 
 **myron's combos without its cards (`five_g_pack.py`, `data/myron-5g.txt`).** As an EN-DC / NR-CA donor a card gives its
 records, the route rows that serve them, and, for the path votes, the first route row of each set of components (LTE

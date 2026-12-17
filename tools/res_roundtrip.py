@@ -58,6 +58,19 @@ def parse_segment(segment):
     return segment[:20 + version_size], items, segment[pos:]
 
 
+def unread_files(items):
+    """What parse_segment leaves unread: the paths of the small EFS files (type 26: an SM8850 card's /rfc/device_lut/
+    and /rfc/device_settings/), and the types of the items that are no file, as (paths, types)."""
+    paths, types = [], []
+    for item in items:
+        if item["type"] == 26:
+            raw = item["raw"]
+            paths.append(raw[12:12 + struct.unpack_from("<H", raw, 10)[0]].rstrip(b"\0").decode())
+        elif item["type"] != 27:
+            types.append(item["type"])
+    return paths, types
+
+
 def build_dat(raw, metadata_byte):
     return b"\x07" + bytes([metadata_byte]) + struct.pack("<I", len(raw)) + zlib.compress(raw, 6)
 

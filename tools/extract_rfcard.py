@@ -9,12 +9,13 @@ modem's EFS loader reads `07 <raw_size:u32> <zlib>` (see docs/findings.md). By d
 the extra byte is dropped so the output can be written to EFS as is.
 """
 import argparse
+import collections
 import hashlib
 import struct
 import zlib
 from pathlib import Path
 
-from res_roundtrip import mcfg_segment, parse_segment
+from res_roundtrip import mcfg_segment, parse_segment, unread_files
 
 
 def to_efs(dat):
@@ -47,6 +48,9 @@ def main():
         dst.write_bytes(data)
         found += 1
         print('%s -> %s  %d bytes  sha256 %s' % (path, dst, len(data), hashlib.sha256(data).hexdigest()))
+    folders = collections.Counter(str(Path(path).parent) for path in unread_files(items)[0])
+    for folder, count in sorted(folders.items()):
+        print('not written: %d files of %s, which the modem reads from the MBN (docs/findings.md)' % (count, folder))
     if not found:
         raise SystemExit('no /rfc/ Large-EFS items in %s' % args.mbn)
 
