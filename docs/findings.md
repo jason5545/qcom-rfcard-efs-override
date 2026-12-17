@@ -823,6 +823,34 @@ all eight device chains in field 1.44 match stock 0543 byte for byte after pairi
 | LTE TX | 77 → 220 | 77 → 78 | PA 67.0 0a → 09. Neither chain lists a switch. |
 | NR TX | 79 → 221 | 79 → 81 | PA 67.0 0a → 09, switch 51.0 06 → 01 |
 
+**Qorvo devices on the B28 paths.** The PJZ110's saved `rffe_scan.dat` names 0542. Of 24 records, 21 pass
+[`rffe_parse.py`](../tools/rffe_parse.py)'s manufacturer ID check, with 15 distinct manufacturer/product pairs.
+Of the 43 stock OnePlus 13 cards, only 0542 and 0543 match all 21 records in order on the seven fields the parser
+compares. Their complete cmn device tables (1.1, 1,500 bytes) and logical mappings (1.2, 1,392 bytes) are also
+byte-for-byte identical between the two cards. Switching to 0543's B28 paths calls for no additional RFFE device.
+
+The following mapping is inferred from the files. Match each 1.44 chain element's (type, device, port) to the
+first three values of a 16-byte cmn 1.2 record (`<HHIII`, little-endian). The fourth value indexes the 60-byte
+records in 1.1, starting at zero. This resolves all 2,502 distinct chain keys counted separately per card across
+the 43 cards. For 0542 and 0543 the three entries below also match the phone's scan at the same indexes.
+
+| Index | Manufacturer : product | Bus | Default → assigned USID | Role on B28 / n28 | Commercial part number |
+|---:|---|---|---|---|---|
+| 5 | `0x3C6:0x67` | `0x21` | 8 → 8 | Switch 51.0 | Unverified |
+| 6 | `0x3C6:0x68` | `0x21` | 15 → 15 | PA 67.0 | Unverified |
+| 7 | `0x3C6:0x69` | `0x23` | 3 → 4 | LNA 69.0 and switch 51.1 | Unverified |
+
+[Qorvo's QM55003 data sheet, p. 15](https://mm.digikey.com/Volume0/opasdata/d220001/medias/docus/6378/QM55003%20Data%20Sheet%20%281%29.pdf#page=15)
+identifies manufacturer `0x3C6` as Qorvo. The QM55003 itself has product ID `0x07`.
+[Efira's public part table](https://github.com/reyzzxx/efira/blob/5e5649fd1b0487054cb4fa9104c4bbf5180d5cca/android/app/src/main/java/com/efira/app/modem/qc/RfFrontEnd.kt#L543-L558)
+has no entry for these three pairs. No public register map or board evidence was found tying them to specific part
+numbers. Three RFFE addresses need not mean three packages. In particular, the PA role of `0x68` does not establish
+whether its module contains a duplexer.
+
+All three IDs occur together on 31 cards. Of those, 17 split B28 and n28 and 14 do not. The other 12 cards have
+none of the three IDs, and three of those cards also split both bands. The scan alone therefore cannot tell
+whether 28B is enabled or whether the board has a working RF path for it.
+
 **What the hardware supports remains open.** [OnePlus lists the China OnePlus 13](https://www.oneplus.com/cn/13/specs)
 with B28A, n28A and n83A. We have no mapping from 0543 to a shipping board. One possible layout uses a switched
 duplexer for each half on a shared TX/RX antenna and a single wideband filter on the other RX antenna. The chain
