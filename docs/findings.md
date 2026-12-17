@@ -993,6 +993,46 @@ was restarted.
 - Not tested: idle reselection and a network-commanded handover to 9560.
 - The list goes with the slot, not the SIM. To undo: `efs_rw.py rm` the file, restart the modem.
 
+**9560 on the main antenna through B20's port (2026-12-17): it receives.** 0542's B20 main receive path (69) has the devices
+of 28B's (218) with other settings: LNA 69.0 at 03 for 02, switch 51.0 at 02 for 01. B20's downlink is 791-821 MHz, so its filter
+should pass 12 of 9560's 20 MHz and the centre. Path 218's chain was set to path 69's, two bytes of the cmn (`a97b8694…`
+from `003c8662…`), and the RES left alone. Slot 1 LTE only, PCell B3 1275 PCI 140, 9560 PCI 74 as an SCell, three downloads of
+90 MB a run (the last run was cut short after two), old and new in turn, the modem restarted between them:
+
+| Run | Rx0 (218) | Rx1 (219) | Delivered bits per resource block on 9560 |
+|---|---:|---:|---:|
+| old | -131.8 dBm | -100.9 dBm | 80 |
+| new | -101.3 dBm | -101.6 dBm | 153 |
+| old | -134.3 dBm | -102.8 dBm | 81 |
+| new | -102.1 dBm | -103.3 dBm | 153 |
+
+- Nearly all blocks stayed at one layer. The downloads averaged 63 Mbps (old, nine, three of them before the first logged run)
+  and 68 Mbps (new, five), and the single runs overlap.
+- No modem crash in either direction. The uplink (220) is not changed and still has no part.
+- 219's chain is B20's second path (70) byte for byte, so that antenna has one path for both bands.
+- The China OnePlus 15's cards 0301-0305 have B20 (79) on the devices of 28B's main path too. Not tried on one. The Ace 6T's
+  0350 and 0355 have no B20.
+
+**9435 back on 28A.** The stock 2.4 switch points are the lowest centre at which each bandwidth fits in sub-band 1 (773 MHz
+and half the carrier; field 5 = 1–5 is 3, 5, 10, 15, 20 MHz), so 9435 with 5 MHz (778-783) goes to 28B though it fits in 28A.
+`res_subband.py --keep-28a` moves each switch point to the highest centre that still fits in sub-band 0 (788 MHz less half the
+carrier), never down: 9495, 9495, 9485, 9460, 9435 for field 5 = 0–4, 20 MHz unchanged, and the same for UL. 9310 and 9435 are then on
+28A and 9560 on 28B, for every field 5 value that could apply. `--b20-port` does the above. 0542 with 0543's split and both:
+cmn `b9efc571…`, RES unchanged. Computed from the tables; not on the air yet. RFCard Studio 1.4.4 does both.
+
+Written from RFCard Studio 1.4.4 on 2026-12-18 at 00:03 and read back: cmn `b9efc571…`, RES `80d147e7…` as before. Both SIMs in
+service and no crash in the first minutes. Reception on 9435 was not measured.
+
+**Which combinations 9560 can be in on 0542 (2026-12-18, from the files).**
+
+- **Four bands: no.** A row has three bands at most, LTE and NR together, one per RX PLL (above). So B1 + B7 + B28 + n78 and B1 + B3 + B7 +
+  B28 cannot be built; no OnePlus 13 card has them.
+- **B28 receive-only with n78 and one of B1, B3, B7 as PCell: on the phone already.** Not seen configured by the network yet.
+- **B8 + B28: not with the stock settings.** On 0542 the two bands use the same parts in different states on both antennas: switch 51.0
+  at 09 for B8 and 06 (28A) or 02 (28B through B20's port), and on the second antenna LNA 69.2 at 00 / 02 and switch 61.2 at 11 / 10. The only
+  OnePlus 13 cards with the pair, 0680 and 0681, put it on other antenna paths (elements 264, 265, 266), which 0542's low bands
+  do not use. Whether a switch state exists that passes both is unknown.
+
 **The B28 limit outside the RF card.** Before that test the modem never tuned to 9560: its band scans of B28 covered
 756.8-789.3 MHz, 28A. `/nv/item_files/modem/lte/ML1/update_band_range` limits LTE bands: `<u32 count>` and three
 `<u32 band><u32 first><u32 last>` entries, 40 bytes; here 1, 28, 9210, 9510. The modem restores it at each start from the
