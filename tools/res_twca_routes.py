@@ -39,6 +39,7 @@ import zlib
 from pathlib import Path
 
 import rf_descriptor as rd
+from five_g_pack import is_pack, read_pack
 from res_endc import merge_endc_reports, DEFAULT_LTE_BANDS, DEFAULT_NR_BANDS, add_endc, endc_count, resource_receivers
 from res_nrca import add_nrca, merge_nrca_reports, nrca_count
 from res_cht5cc import (
@@ -882,7 +883,8 @@ def main():
     parser.add_argument(
         "--endc-nrca-donor", nargs="+", type=Path, default=[], dest="endc_nrca_donors",
         help="cards that give EN-DC and NR-CA combos only, after every donor: no LTE CA comes from them and the LTE "
-             "build does not change, as RFCard Studio's 'More cards, EN-DC and NR-CA only'",
+             "build does not change, as RFCard Studio's 'More cards, EN-DC and NR-CA only'; a file of five_g_pack.py "
+             "(data/myron-5g.txt) stands for all its cards, less those given as base or donor",
     )
     args = parser.parse_args()
     if (args.marker_index is None) != (args.marker_sha is None):
@@ -891,7 +893,13 @@ def main():
     base = read_card(args.base)
     base_raw = base["raw"]
     donors = [(base_card_id(path), read_card(path)["raw"]) for path in args.donor]
-    five_g_only = [(base_card_id(path), read_card(path)["raw"]) for path in args.endc_nrca_donors]
+    own = {base_card_id(args.base)} | {card_id for card_id, _ in donors}
+    five_g_only = []
+    for path in args.endc_nrca_donors:
+        if is_pack(path):
+            five_g_only += [(card_id, raw) for card_id, raw in read_pack(path) if card_id not in own]
+        else:
+            five_g_only.append((base_card_id(path), read_card(path)["raw"]))
     five_g_donors = donors + five_g_only
     if build_dat(base_raw, base["dat"][1]) != base["dat"]:
         raise SystemExit("base DAT round trip failed")

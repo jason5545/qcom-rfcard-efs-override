@@ -205,7 +205,7 @@ The RF trace also shows how a route row is matched after the band search: `compa
 With n78 on air, all three Taiwan networks schedule EN-DC almost every time (telecom-watch's record of what the phone was actually given, 2026-12-15/16), so LTE combos added alone rarely get used. Stock 0542 has 64 EN-DC combos; within the Taiwan bands it has none that put B7 or B28 next to another LTE band under n78 (28A-3A+n78A, 41C-3A+n78A and so on), which the international card 0552 has.
 
 - **Tables.** RES field 5 holds the EN-DC route tables in the LTE format: field 100 / 102 / 104 / 106 for 2 / 3 / 4 / 5 band components, LTE components first (NR-CA is 68 / 70 / 72 / 74 / 76). They are ordered by the number of NR components first, then the band of each component (10,909 rows on 36 stock cards, no inversion; band order alone has one inversion in 102 and 104 on every card).
-- **Descriptors.** Byte 2: RX layers in the high nibble, technology in the low nibble (2 = LTE, 7 = NR). Byte 3 is `(DL carriers << 3) | n`; byte 4 is 0x01 on an EN-DC NR component and has bit 0x10 for contiguous NR carriers; bytes 10/11 are the UL/DL class (1 = A, 3 = C, 4 = D).
+- **Descriptors.** Byte 2: technology in bits 0–2 (2 = LTE, 7 = NR), RX layers in bits 3–7 (0x12 = LTE 2RX, 0x22 = LTE 4RX, 0x0f = NR 1RX; see «myron as the base card»). Byte 3 is `(DL carriers << 3) | n`; byte 4 is 0x01 on an EN-DC NR component and has bit 0x10 for contiguous NR carriers; bytes 10/11 are the UL/DL class (1 = A, 3 = C, 4 = D).
 - **Resources.** An LTE component's second index reads 5.31, an NR one 5.61 (same 18-value format). Contiguous NR carriers read 5.65 (two 5.61 indexes) or 5.66 (three); not built.
 - **RRC.** Field 7.1 NR band groups (12-byte bit fields, shared with NR-CA), 7.5 references (index tuple row, property), 7.9 their count, 7.14 the index tuples in one segment per component count with 7.15 each segment's first entry, 7.16 12-byte properties. All 64 EN-DC records of stock 0542 match exactly one route row on (technology, band, UL bandwidth, RX layers, DL bandwidth). Two property fields are card-specific indexes: `env_mode_mask_idx` / `env_mode_subset_mask_idx` point into 7.77 (64-byte masks, 42 on 0542 and 243 on 0552), so a new record takes them from the most similar stock record.
 - **cmn.** Field 1.43 lists the (technology, band) each sig_path serves: 8 = LTE, 0x13 = NR. n1 and n3 share B1's and B3's paths and receive chains; n78 has its own chains (136-139 on 0542) and its own antenna switch. On stock 0542, no row of any table puts two bands on one receive chain or LNA input.
@@ -975,6 +975,34 @@ the first. Its use on air has not been traced.
 Counting 4RX band entries in RES field 7, both cards have 281 B28 entries in the LTE table and 182 B28 entries in
 EN-DC. For n28, 1315 has 503 (231 EN-DC + 272 NR-CA) and 1316 has 518 (232 EN-DC + 286 NR-CA). These counts
 include repeated uses of a band across combinations.
+
+**myron as the base card (2026-12-17).** The cards are in a partition of their own: the vendor `fstab.qcom`
+(OS3.0.1.0.WPMTWXM) mounts `modem` on `/vendor/firmware_mnt` and `modemfirmware` on `/vendor/modem_firmware`, and only
+the second has `image/modem_pr/mcfg/configs/mcfg_ddr/rf/`.
+
+Two cards needed a fix. 1315 and 1316 route n1 + n75 EN-DC combinations with an n1 descriptor `06000f09…`, byte 2 = 0x0f.
+Read as two nibbles that is technology 15 at 0 layers, so the row counted one NR component instead of two and its table
+looked out of order (1 row in 5.102, 4 in 5.104, 3 in 5.106), which stopped every EN-DC build. Byte 2 is the technology
+in bits 0–2 and the RX layers in bits 3–7: 0x0f is NR at one layer. The rows agree: their 5.61 entries hold one receive
+path and TX path 109, n1's own. Every other value (0x12, 0x22, 0x17, 0x27) reads as before, and with this all 34 cards'
+tables are in order. EN-DC records of six components (5.108, on 1315, 1316, 1335, 1338, 1339) are kept as they are;
+none are added.
+
+Each card in turn as the base, alone and merged: 1,156 builds on the 34 cards of `modemfirmware_ww.img` and 1,089 on the
+33 of the China `modemfirmware.img` (no 1381), no failure, and the sampled builds are byte for byte the Kotlin port's.
+The OnePlus 13's 1,849 builds did not change. Nothing was written to a myron.
+
+Every SM8850 card read (34 myron, 64 OnePlus 15, 20 OnePlus 15R / Ace 6T) also carries `/rfc/device_lut/lut_pid…_mid…_rev….dat`
+items next to res and cmn; no OnePlus 13 card does. The override writes res and cmn only. Whether the modem still reads
+the tables from the MBN then is not known.
+
+**myron's combos without its cards (`five_g_pack.py`, `data/myron-5g.txt`).** As an EN-DC / NR-CA donor a card gives its
+records, the route rows that serve them, and, for the path votes, the first route row of each set of components (LTE
+rows included). The file holds that for the 34 cards and nothing else, with what the cards share written once: 596 kB of
+text against 2.3 MB of MBNs. Left out are LTE CA combos, cmn, and records the tools never build (453 of 1315's 1,771
+EN-DC ones: six or more components, or no route row of their own).
+With every card of the OnePlus 13 (43), OnePlus 15 (61) and OnePlus 15R / Ace 6T (20) as the base, the merged build with
+the file is byte for byte the one with the 34 MBNs (124 of 124), in the app and, on a sample of three, in these tools.
 
 **The calibration side** (`SubbandCheck`, `SubbandCal`) names no item, variant or phone. It takes every VTNV file in the
 backups, finds the static variant from EFS, and requires: calibration on band 28 for every path and technology the cmn says

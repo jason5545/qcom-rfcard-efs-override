@@ -3,8 +3,8 @@
 
 RES field 5 holds the EN-DC route tables next to the LTE ones, in the same format (uint16 route IDs ending in
 0x1fff / 0x3fff, a route ID being a field 6.3 mapping): field 100 / 102 / 104 / 106 for 2 / 3 / 4 / 5 band
-components, LTE components first. NR-CA has 68 / 70 / 72 / 74 / 76. A descriptor's byte 2 has the RX layers in its
-high nibble (1 = 2RX, 2 = 4RX) and the technology in its low nibble (2 = LTE, 7 = NR). The second index of a mapping
+components, LTE components first. NR-CA has 68 / 70 / 72 / 74 / 76. A descriptor's byte 2 has the RX layers in
+bits 3-7 and the technology in bits 0-2 (2 = LTE, 7 = NR). The second index of a mapping
 picks the single-radio resource from field 5.31 for an LTE component and from field 5.61 for an NR one. An NR
 component spanning contiguous carriers (descriptor byte 4 bit 0x10, DL class C or D) indexes 5.65 / 5.66 instead,
 lists of two / three 5.61 indexes, one per carrier; each carrier there holds receivers and an RX PLL of its own (on
@@ -1127,7 +1127,8 @@ def add_endc(raw, stock_raw, donor_raw, cmn_raw, lte_bands=DEFAULT_LTE_BANDS, nr
             sig_rows[(number, sig)].append(i)
     for k in range(len(check_rrc.refs)):
         bgs, _ = check_rrc.record(k)
-        number = ENDC_TABLE_FOR_COMPONENTS[len(bgs)]
+        # Stock records of six components (myron) have a table of their own, 5.108, which is not read here.
+        number = ENDC_TABLE_FOR_COMPONENTS.get(len(bgs))
         hits = sig_rows.get((number, tuple(sorted(bg_signature(bg) for bg in bgs))), [])
         if k >= len(rrc.refs) and len(hits) != 1:
             raise ValueError(f"EN-DC record {k} ({record_expression(bgs)}) matches {len(hits)} route rows")

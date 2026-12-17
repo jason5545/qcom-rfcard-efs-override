@@ -30,7 +30,7 @@ Roosted noticed the same on the OnePlus 15: many missing combos don't look delib
 ## Status
 
 - Tested on one phone, one firmware build, one RF card (0542). Other devices may differ.
-- The build has also been run offline, without writing anything, on the OnePlus 15 (61 cards) and OnePlus 15R / Ace 6T (20 cards) firmware, each card in turn as the base: every build passes its checks. The OnePlus 16 (SM8975, PYB110) firmware too (10 cards): its route descriptors are 10 bytes instead of 12, which `tools/rf_descriptor.py` reads (docs/findings.md, «SM8975»).
+- The build has also been run offline, without writing anything, on the OnePlus 15 (61 cards) and OnePlus 15R / Ace 6T (20 cards) firmware, each card in turn as the base: every build passes its checks. The OnePlus 16 (SM8975, PYB110) firmware too (10 cards): its route descriptors are 10 bytes instead of 12, which `tools/rf_descriptor.py` reads (docs/findings.md, «SM8975»). The POCO F8 Ultra / Redmi K90 Pro Max (myron, SM8850) firmware as well: 34 cards, 33 in the China one.
 - Proven: the modem loads the EFS pair, accepts a modified res, and **advertises** the new combos.
 - **Not yet proven:** that the network actually schedules them.
 - The route-table extension in `res_twca_routes.py` is a structural inference (section 3 of the findings). Its routes come from donor cards with a slightly different RF front-end, translated to the base card's own resources.
@@ -57,7 +57,7 @@ When his tools come out, they will very likely be more complete. Please compare.
 
 - Root on the phone and access to the modem diag channel. These tools use the vendor's `/vendor/bin/diag_socket_log`, which connects diag to a TCP port, through `adb reverse`, so USB settings never change.
 - [QCSuper](https://github.com/P1sec/QCSuper) (GPL-3.0) in a Python venv. The tools import it.
-- The RF card MBNs from your own firmware's `modem.img` (`modem_pr/mcfg/configs/mcfg_ddr/rf/`). **No firmware files are included in this repo.**
+- The RF card MBNs from your own firmware's `modem.img` (`modem_pr/mcfg/configs/mcfg_ddr/rf/`); on myron they are in `modemfirmware.img`, same folder. **No firmware files are included in this repo.** `data/myron-5g.txt` is a list of EN-DC / NR-CA combos and their routes, taken from one phone's cards by `tools/five_g_pack.py`.
 - Optional: [uecapabilityparser](https://github.com/HandyMenny/uecapabilityparser) to decode 0xB0CD, and `qdsp6m.qdb` from your `modem.img` to decode F3/QSH messages.
 
 ## Find your RF card number
@@ -82,7 +82,8 @@ python3 tools/res_twca_routes.py rf_config_0542_0_0.mbn rf_config_0550_0_0.mbn -
 #    --targets all takes every combo the donors have, and EN-DC of every band, as RFCard Studio does from 1.2.0;
 #    --nrca adds NR-CA (SA) combos too, n78C and n78A + n78A included, as RFCard Studio does from 1.3.0;
 #    --endc-nrca-donor CARD... takes EN-DC and NR-CA only from more cards, after the donors, LTE CA unchanged,
-#    as RFCard Studio 1.4.0 does with cards from another phone)
+#    as RFCard Studio 1.4.0 does with cards from another phone; data/myron-5g.txt there stands for the 34 cards of the
+#    POCO F8 Ultra / Redmi K90 Pro Max)
 python3 tools/res_audit.py build/0542-twca-routed-res.dat --stock rf_config_0542_0_0.mbn   # the rules, checked apart
 python3 tools/dat_to_efs.py build/0542-twca-routed-res.dat out/0542_0_res.dat
 
@@ -134,6 +135,7 @@ grep -E 'RF/(RF_CARD|RFC_INITIALIZATION)' cap.txt
 | `extract_rfcard.py`, `dat_to_efs.py` | MBN → res/cmn in EFS layout; MBN-layout DAT → EFS layout |
 | `res_roundtrip.py` | Parse the MBN's ELF/MCFG/Large-EFS items and check byte-exact round trips |
 | `res_twca_routes.py` | Add combos with matched route rows from a donor card; `--ul-ca` also takes UL CA variants (findings §3) (helpers in `res_cht5cc.py`, `res_route_tables.py`, `res_target_summary.py`) |
+| `five_g_pack.py` | The EN-DC / NR-CA combos of another phone's cards, with their routes, as one text file for `--endc-nrca-donor` |
 | `res_mbn_v7.py` | Verify or rebuild the MBN v7 hash segment (only needed to feed a modified card to MBN-based parsers) |
 | `rffe_parse.py` | Compare a card's cmn RFFE device list with the phone's `rffe_scan.dat` |
 

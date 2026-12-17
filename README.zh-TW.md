@@ -29,7 +29,7 @@ Roosted 在 OnePlus 15 上也看到同樣的狀況：缺的組合多半不像是
 ## 目前狀態
 
 - 只在一支手機、一個韌體版本、一張 RF card（0542）上測過，其他機型可能不同。
-- 另外在 OnePlus 15（61 張卡）和 OnePlus 15R／Ace 6T（20 張卡）的韌體上離線跑過，每張卡輪流當底卡，每份產出都通過檢查，沒有寫入手機。OnePlus 16（SM8975，PYB110）的韌體也跑過（10 張卡）：它的路由描述子從 12 位元組改成 10 位元組，由 `tools/rf_descriptor.py` 讀（docs/findings.md 的「SM8975」）。
+- 另外在 OnePlus 15（61 張卡）和 OnePlus 15R／Ace 6T（20 張卡）的韌體上離線跑過，每張卡輪流當底卡，每份產出都通過檢查，沒有寫入手機。OnePlus 16（SM8975，PYB110）的韌體也跑過（10 張卡）：它的路由描述子從 12 位元組改成 10 位元組，由 `tools/rf_descriptor.py` 讀（docs/findings.md 的「SM8975」）。POCO F8 Ultra／Redmi K90 Pro Max（myron，SM8850）的韌體也跑過：34 張卡，國行韌體是 33 張。
 - 已證實：數據機會讀 EFS 的這一對檔案、接受修改過的 res，並且**宣告**新增的組合。
 - **還沒證實**：網路實際會不會排到這些組合。
 - `res_twca_routes.py` 擴充路線表的做法是從結構推出來的（findings 第 3 節）。路線取自其他卡（可以一次給好幾張），再換成本卡自己的資源；那些卡的 RF 前端跟這支手機不完全相同。
@@ -56,7 +56,7 @@ Roosted 在 OnePlus 15 上也看到同樣的狀況：缺的組合多半不像是
 
 - 手機要有 root，而且能存取數據機的 diag。這裡用廠商內建的 `/vendor/bin/diag_socket_log` 把 diag 接到 TCP，再透過 `adb reverse` 連回電腦，不用改 USB 設定。
 - [QCSuper](https://github.com/P1sec/QCSuper)（GPL-3.0），裝在 Python venv。這裡的工具會 import 它。
-- 從你自己韌體的 `modem.img` 取出 RF card MBN（`modem_pr/mcfg/configs/mcfg_ddr/rf/`）。**這個 repo 不附任何韌體檔案。**
+- 從你自己韌體的 `modem.img` 取出 RF card MBN（`modem_pr/mcfg/configs/mcfg_ddr/rf/`）；myron 的卡片在 `modemfirmware.img`，資料夾相同。**這個 repo 不附任何韌體檔案。** `data/myron-5g.txt` 是用 `tools/five_g_pack.py` 從一支手機的卡片整理出來的 EN-DC／NR-CA 組合和路由清單。
 - 選用：用 [uecapabilityparser](https://github.com/HandyMenny/uecapabilityparser) 解 0xB0CD；用 `modem.img` 裡的 `qdsp6m.qdb` 解 F3／QSH 訊息。
 
 ## 找出自己的 RF card 卡號
@@ -71,7 +71,7 @@ EFS 的 `/rfc/rffe_scan/rffe_scan.dat` 開頭有 7 個 word 的標頭，裡面�
 1. 架 diag：電腦跑 `relay.py`，`adb reverse tcp:2500 tcp:2500`，手機跑 `diag_socket_log`。
 2. 產生 EFS 格式的檔案：
    - `extract_rfcard.py` 取出原廠的 res、cmn，第一次先用這組測。
-   - 要加組合的話，用 `res_twca_routes.py` 產生修改版 res，再用 `dat_to_efs.py` 轉成 EFS 格式。加 `--targets all` 就是其他卡有的組合全部拿，EN-DC 也不限頻段（RFCard Studio 1.2.0 起的做法）。加 `--endc-nrca-donor 卡片…` 會在其他卡之後，另外從這些卡只拿 EN-DC 和 NR-CA，LTE CA 不變（RFCard Studio 1.4.0「其他手機的卡片」的做法）。
+   - 要加組合的話，用 `res_twca_routes.py` 產生修改版 res，再用 `dat_to_efs.py` 轉成 EFS 格式。加 `--targets all` 就是其他卡有的組合全部拿，EN-DC 也不限頻段（RFCard Studio 1.2.0 起的做法）。加 `--endc-nrca-donor 卡片…` 會在其他卡之後，另外從這些卡只拿 EN-DC 和 NR-CA，LTE CA 不變（RFCard Studio 1.4.0「其他手機的卡片」的做法）；給 `data/myron-5g.txt` 就等於給 POCO F8 Ultra／Redmi K90 Pro Max 的 34 張卡，不用另外準備檔案。
 3. 用 `efs_rw.py put` 寫入兩個檔，工具會讀回比對雜湊並 sync。
 4. 用 `mss_restart.sh` 只重啟數據機。手機、Wi-Fi、adb 都不會斷。
 5. 確認兩張卡大約 20 秒內回到服務中，再用 `capture_b0cd.sh` 錄 0xB0CD（會開關一次飛航模式），交給 uecapabilityparser 看筆數。

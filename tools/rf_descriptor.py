@@ -4,7 +4,8 @@ The layout is told by the descriptor's size.
 
 12 bytes, every card up to SM8850 (MPSS.DE / MPSS.HI; docs/findings.md):
   0-1   band * 4, + 2 when the component carries UL
-  2     RX layers / 2 in the high nibble (0x12 = 2RX, 0x22 = 4RX), technology in the low nibble (2 LTE, 7 NR)
+  2     technology in bits 0-2 (2 LTE, 7 NR), RX layers in bits 3-7: 0x12 = LTE 2RX, 0x22 = LTE 4RX, 0x0f = NR 1RX
+        (n1 next to n75 on myron's 1315 and 1316, the only 1RX components of the cards read)
   3     (DL carriers << 3) | n
   4     0x10 set on contiguous NR carriers (their resources are lists in 5.65 / 5.66)
   6-7   UL bandwidth, 100 kHz;  8-9  DL bandwidth
@@ -59,11 +60,11 @@ def has_ul(d):
 
 
 def tech(d):
-    return d[8] >> 5 if is_ki(d) else d[2] & 0x0F
+    return d[8] >> 5 if is_ki(d) else d[2] & 7
 
 
 def rx_layers(d):
-    return d[2] & 0x0F if is_ki(d) else 2 * (d[2] >> 4)
+    return d[2] & 0x0F if is_ki(d) else d[2] >> 3
 
 
 def mimo(d):
