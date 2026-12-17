@@ -448,10 +448,10 @@ The RES never names a sub-band 1 path. In 5.31 and 5.61, 0550 uses only 119, 120
 Taiwan's B28 carriers (telecom-watch `TaiwanSpectrum`, from the public allocation table) are FET 9310 (20 MHz,
 758–778 MHz), FET 9435 (5 MHz, 778–783 MHz) and TWM 9560 (20 MHz, 783–803 MHz). By 0550's table, 9310 is sub-band 0,
 9560 is sub-band 1, and 9435 is sub-band 1 if entry 2 is 5 MHz. On 2026-12-15 the phone's station records held
-9310 on 13 sites and 9435 on 2 sites, and no 9560 (the TWM SIM was on SA). TWM's 9560 lies outside 0542's only B28
-filter (sub-band 0's 758–788), so it is probably not usable on this phone at all; this has not been tried. Giving
-0542 a split would be a cmn change, not a RES one: field 2, new sig_paths in 1.31 / 1.43 / 1.44, and a switch state
-for the second filter that 0542's hardware may not have.
+9310 on 13 sites and 9435 on 2 sites, and no 9560 (the TWM SIM was on SA). TWM's 9560 extends 15 MHz above the
+758–788 MHz range that 0550 assigns to sub-band 0. Stock 0542 defines no split, so its files alone cannot tell us
+how much of that carrier its front end can receive. On 0542 the LTE split changes cmn. The n28 split also changes RES field 4
+(see the comparison with 0543 below).
 
 #### Where a sig_path is referenced (scan of 0542 and 0850)
 
@@ -771,11 +771,12 @@ a donor counts only when all the base's B28 / n28 chains are its own byte for by
 another. Cards without the split that have such a donor: 0540 / 0542 (0541, 0543), 0840–0843 (0850–0852), and Ace 6T's
 0350 / 0355 (0351–0353). None on OnePlus 15: 0301–0305 match no card's front end.
 
-**0542's donor was the wrong kind.** 0850 matches 0542 on two of its four B28 paths and shares 10 of 0542's 184 distinct
-chains. 0543 shares all 184 and has the same ports; what it has and 0542 has not is paths 75, 78, 81 and 82, the sub-band 1
-ones. The settings differ:
+**Choosing a donor for 0542.** 0850 matches 0542 on two of its four B28 paths. Counting distinct combinations of
+direction, technology/band list (ignoring sub-band) and device chain, 0850 shares 10 of 0542's 184 and 0543 shares
+all 184. The B28 / n28 sub-band 1 paths on 0543 are 75 and 76 (RX), 78 (LTE TX) and 81 (NR TX). Path 82 belongs
+to a separate split for cmn NR band index 41. The two donors give different settings.
 
-| | From 0850 (on the phone since 2026-12-17 07:24) | From 0543 / 0541 |
+| | From 0850 (written 2026-12-17 07:24) | From 0543 / 0541 |
 |---|---|---|
 | Switch 51 | 05 | 01 |
 | LNA 69 | 04 | 02 |
@@ -783,10 +784,9 @@ ones. The settings differ:
 | Switch on LTE TX (77) | added | none |
 | cmn / res (stock RES) | `e58852d5…` / `812007d7…` | `003c8662…` / `8d69781f…` |
 
-No path of 0542 or 0543 uses switch 51 at 05. On 0850 that state is B28's upper half, and 01 is cmn LTE band 12. So the
-files on the phone probably send sub-band 1 to a switch port with nothing for it, and what the 07:24 trace shows (9435 tuned
-on 218 / 219, no crash) says nothing about whether a signal gets through. It may also cost FET's 9435, which the stock
-cmn received on path 73. Whether 0542's board has 0543's second filter fitted at all cannot be read from the files. The
+No path of 0542 or 0543 uses switch 51 at 05. On 0850 that state is B28's upper half, and 01 is cmn LTE band 12.
+The 07:24 trace with 0850's settings shows that the modem tuned 9435 on 218 / 219 without crashing. It gives no
+per-path signal measurement. Stock 0542 received 9435 on path 73, so a change in reception there is worth checking. The
 calibration does not depend on the donor: twins 218–221 are the same and both NV backups come out byte for byte alike, so
 changing the donor means writing cmn and res only. Jason chose 0543 the same day: RFCard Studio takes, of the donors with
 the card's B28 front end, the one that shares most of its paths, which for 0542 is 0543 (cmn `003c8662…`). 0541 gives the same files.
@@ -812,46 +812,65 @@ builds them, and every band's counts match its table. The calibration module sta
 modem was still up three minutes after the second write, with both SIMs in service (FET on B28 9310, TWM on B3 1275). The only modem
 failures logged are "Crash injected via Diag" at each write, which is how the app restarts the modem.
 
-**Is the hardware for 28B there?** Not known. oneplus.com gives the China OnePlus 13 B28A, n28A and n83A only. No list of which
-phone loads 0543 was found. What 0543's chains suggest (inference; no board was looked at):
+**What 0543's split changes on 0542.** After adding myron EN-DC and NR-CA combinations, the phone's RES
+(`52429ae9…`) still references RX 73 / 74, LTE TX 77 and NR TX 79 for band 28. In the matching cmn (`003c8662…`),
+all eight device chains in field 1.44 match stock 0543 byte for byte after pairing the paths below.
 
-| 0542 path → twin (0543's) | Sub-band 0 → 1 | Reads as |
-|---|---|---|
-| 73 → 218 (75), RX | switch 51 06 → 01, LNA 01 → 02 | the antenna that also transmits: a filter per half |
-| 77 → 220 (78), LTE TX | PA 0a → 09 | a filter per half |
-| 79 → 221 (81), NR TX | PA 0a → 09, switch 51 06 → 01 | a filter per half |
-| 74 → 219 (76), RX | nothing | a receive-only antenna: one filter for all of B28 |
+| Direction | 0542 with split | Stock 0543 | Change from sub-band 0 to 1 |
+|---|---|---|---|
+| Shared LTE / NR RX | 73 → 218 | 73 → 75 | LNA 69.0 01 → 02, switch 51.0 06 → 01 |
+| Shared LTE / NR RX | 74 → 219 | 74 → 76 | None |
+| LTE TX | 77 → 220 | 77 → 78 | PA 67.0 0a → 09. Neither chain lists a switch. |
+| NR TX | 79 → 221 | 79 → 81 | PA 67.0 0a → 09, switch 51.0 06 → 01 |
 
-So if 0542's board lacks the second filter, 28B may still come in on 74 / 219 alone: weaker, and with no good uplink, so as a
-secondary carrier at best. FET's 9435 (778–783 MHz) lies in both halves, and the split moves it to sub-band 1, so without the
-filter it would get worse than on the stock files.
+**What the hardware supports remains open.** [OnePlus lists the China OnePlus 13](https://www.oneplus.com/cn/13/specs)
+with B28A, n28A and n83A. We have no mapping from 0543 to a shipping board. One possible layout uses a switched
+duplexer for each half on a shared TX/RX antenna and a single wideband filter on the other RX antenna. The chain
+settings alone cannot establish the antenna wiring, the number of filters or duplexers, or which parts are fitted
+on 0542. Whether RX sets the switch for LTE TX is also unknown.
 
-**To test** where TWM's 9560 or FET's 9435 is on air: record the signal of 218 and 219 separately. Both hear it: the filter is
-there. Only 219: it is not. Neither: 28B does not work on this phone, and the sub-bands should be taken out (switch off in
-RFCard Studio, find combos, write).
+**Field test.** Prefer TWM 9560 (783–803 MHz) with confirmed local coverage. Its centre and most of its bandwidth
+lie above sub-band 0. Record which paths the modem selects and measure reception on 218 and 219 separately.
+A usable signal on either path establishes reception on that path under the test conditions. A missing signal alone
+cannot identify a missing component. Check uplink separately with a confirmed B28 transmission. FET 9435 (778–783 MHz)
+fits in both halves, so it can reveal a regression against stock 0542 even when upper-band coverage remains uncertain.
 
-**How a phone that has 28B wires it: myron (2026-12-17).** myron is the POCO F8 Ultra (SM8850). Its xiaomi.eu OS3.0.310.0
-`modemfirmware_ww.img` (the file non-China hardware flashes) holds 34 cards, 1306–1381. Every one of them splits B28 and n28.
-Their 2.4 switch points are 0543's and 0850's entry for entry: on the downlink, sub-band 0 runs up to 9374 and sub-band 1
-starts at 9375, with both limits moving up for wider carriers. Per 1.42 twin, read from 1.44:
+**B28 / n28 on myron (POCO F8 Ultra, SM8850, 2026-12-17).** The xiaomi.eu OS3.0.310.0 installer selects
+`modemfirmware_ww.img` for non-China hardware. All 34 RF cards extracted from that image match its
+`mbn_ota.md5sum` manifest. All split B28 and n28. The card selected on any particular handset is unknown.
 
-| | 1315 / 1316 | 1306 / 1310 / 1311 | the other 26 (e.g. 1322, 1335) | 0543 |
-|---|---|---|---|---|
-| RX on the TX antenna, 0 → 1 | LNA 71 port 7 → LNA 70 port 6; switch 52.11 06 → 05, 52.12 00 → 01 | another LNA input | the same LNA port, its setting changes (e.g. 05 → 06) | LNA 69.0 01 → 02, switch 51.0 06 → 01 |
-| Other RX antennas | the same chain for both halves | the same | the same | the same (74 / 76) |
-| LTE TX, 0 → 1 | PA 68.1 0a → 08, switch 52.11 06 → 05 | PA setting | PA setting (e.g. 8e → 8f) | PA 67.0 0a → 09, no switch |
-| NR TX, 0 → 1 | as LTE | | | PA 0a → 09, switch 51.0 06 → 01 |
-| B28 / n28 RX antennas (RES) | 4 (182 LTE, 518 n28 band entries at 4) | | 2 | 2 |
+- **LTE switch points.** Both B28 tables in cmn 2.4 match 0543 and 0850 byte for byte. For field 5 values 0–6,
+  sub-band 1 starts at DL EARFCN 9375, 9375, 9385, 9410, 9435, 9460 and 9460 respectively. Add 18000 for UL.
+- **Frequency ranges.** The UL and DL limits in cmn 2.6 agree across all 34 cards. In both directions the range
+  records' field 4 is 1 for sub-band 0 and 2 for sub-band 1 on 15 cards, as on 0543 and 0850. The other 19
+  (1330–1339, 1340–1343, 1345–1347, 1350–1351) reverse those values. Their meaning is unknown.
 
-1315 / 1316 also have a second TX path on another antenna (PA 68.2 through switches 258 / 257: 308 / 318 → 309 / 319). It
-is the same for both halves, maybe for SRS antenna switching (not traced).
+For each B28 / n28 component in the RES route tables, read the RX and TX path IDs in 5.31 / 5.61 as little-endian
+byte pairs (e.g. 24, 1 gives path 280). Follow cmn 1.42 to its twin, check the band and sub-band in 1.43 and compare
+the full 1.44 chains. The table counts only paths referenced by the routes. Max RX is the largest number of simultaneous
+RX paths for one component, the same for B28 and n28 on each card. An LNA input change means the device or port ID changes.
 
-So a phone that ships with 28B is laid out the way 0543's chains read: two duplexers on the antenna that transmits, picked
-by a switch, and one filter for all of B28 on every other antenna. 1306–1316 put each half on its own LNA input as well.
-One difference: 0543's LTE TX twin leaves the switch alone while its NR TX twin moves it, where myron moves it on both. It
-may be that 0543's RX path sets the shared switch; this has not been shown. The devices and switch parts are not the
-same as the OnePlus 13's, so the setting values (06, 05, 01) say nothing across boards. This does not show whether 0542's
-board has the second filter; the test above still decides that. Read with `Cmn` from `res_subband.py`.
+| Cards | Count | Max RX | Changes LNA input | LTE TX change | NR TX change |
+|---|---:|---:|---|---|---|
+| 1306, 1310, 1311 | 3 | 4 | Yes | PA and switch | PA and switch |
+| 1315, 1316 | 2 | 4 | Yes | PA and switch on one path, none on the other | Same as LTE |
+| 1320–1324, 1335–1339 | 10 | 2 | No | PA only | None |
+| 1325–1327, 1330–1334, 1340–1343, 1345–1347, 1350–1351 | 17 | 2 | No | PA and switches | PA and switches |
+| 1380, 1381 | 2 | 4 | No | PA and switches | PA and switches |
+
+Seven cards have 4RX routes. On 24 cards at least one TX chain changes a switch setting for each technology.
+On the other ten, including 1322 and 1335, every n28 TX chain is identical across the split. Switch values are
+specific to each board.
+
+**1315 and 1316 in detail.** RX 280 → 284 and 282 → 286 move from LNA 71.7 to 70.6 and change switches
+52.11 (06 → 05) and 52.12 (00 → 01). The other five RX pairs have identical chains. LTE TX 288 → 289 and NR TX
+298 → 299 change PA 68.1 (0a → 08) and switch 52.11 (06 → 05). LTE 308 → 309 and NR 318 → 319 keep the same
+chain through PA 68.2 and switches 258 / 257. The routes can select that second TX path alone or together with
+the first. Its use on air has not been traced.
+
+Counting 4RX band entries in RES field 7, both cards have 281 B28 entries in the LTE table and 182 B28 entries in
+EN-DC. For n28, 1315 has 503 (231 EN-DC + 272 NR-CA) and 1316 has 518 (232 EN-DC + 286 NR-CA). These counts
+include repeated uses of a band across combinations.
 
 **The calibration side** (`SubbandCheck`, `SubbandCal`) names no item, variant or phone. It takes every VTNV file in the
 backups, finds the static variant from EFS, and requires: calibration on band 28 for every path and technology the cmn says
