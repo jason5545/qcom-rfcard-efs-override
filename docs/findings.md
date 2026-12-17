@@ -474,7 +474,9 @@ cmn, four places, all keyed by path number or in path order:
 RES, field 4: **a path table per band**. 4.30 holds the LTE bands and 4.33 the NR ones (4.31 and 4.32 are other
 technologies). Each entry has sub 1 (RX) and sub 2 (TX), made of 104-byte records (52 uint16):
 
-- u16[4] is the path, and u16[14] is the path with a flag in the top nibble.
+- u16[4] is the path. u16[14..15] read as one u32 hold the path again (bits 0–11) and the TX path (bits 12–23): the same
+  path on TX records, 0xfff on RX ones. This was first read as a path with a flag in the top nibble; see "u16[14..15]
+  is two path numbers" below.
 - u16[8] and u16[9] are record indexes within the table.
 - u16[12] is an even/odd pair id. On 0542, 12/13 is shared by the B5, B8, B20 and B28 tables and n28.
 - u16[13] is 0x100/0x101 on the first antenna set and 0x200/0x201 on the second.
@@ -508,7 +510,7 @@ ever reaches 298/300 without RES rows.
   differences applied. An element the base chain lacks is inserted, unless the base uses that device on another
   port, which is refused as different wiring.
 - **RES.** Records are added only to a band whose donor table lists twins, so for n28 only. The donor's A → B
-  differences are applied: the pair id step, the u16[14] flag (refused if the base's flag is not one the donor maps),
+  differences are applied: the pair id step
   and the other columns where the donor maps a value one way.
 - **Checks.** The script checks that nothing else changed: other paths, the RES outside field 4, the route side
   still reads (`Card`), and every record index is in range.
@@ -521,12 +523,14 @@ With base 0542:
   - 220: PA 67 0a → 07, and switch 51 at 05 inserted after 110.
   - 221: PA 0a → 07 and switch 51 06 → 05.
   - n28's table grows from 12 + 2 records to 24 + 4. The pair ids of the twins are 0x0e / 0x0f, which 0542 does
-    not use. TX twins get flag d, u16[15] 0xc012 / 0xc112, and u16[24] 3 → 1.
+    not use. TX twins get u16[24] 3 → 1. (As built then, they also named 0850's TX path 301 instead of their own; fixed
+    on 2026-12-17.)
   - Output: cmn EFS `e58852d5…` (205 paths), res `812007d7…` on the stock RES, and `2fbd9003…` on top of a
     `res_twca_routes.py` build (0850, `--ul-ca --lower-mimo --endc`), whose route side it keeps byte for byte.
 - **The other cards are refused**, each for a stated reason:
-  - 0550, 0551 and 0552 have the LNA on another port.
-  - 0682's TX flag is 6, where 0542's is f. Its LNA and PA settings (02, 09) also differ from 0850's.
+  - 0550, 0551 and 0552 have the LNA on another port. (The port is only a running number; by device, see "A chain
+    element's port" below, they still differ.)
+  - 0682's TX flag is 6, where 0542's is f. (Not a real difference: the "flag" is part of the TX path number.) Its LNA and PA settings (02, 09) also differ from 0850's.
   - 0680 and 0681: no unique match.
   - 0541, 0543, 0560–0566, 0600, 0650–0652, 0661, 0662, 0950 and 0951 also split another band. They were refused on
     2026-12-16 because no field says which 2.4 / 2.6 entry is whose. The ranges do say it; see "Any card, any phone".
@@ -728,7 +732,7 @@ handled in the script:
 
 **In RFCard Studio (2026-12-17 07:47–07:55).** The app does the whole route on the phone: `RfCardSubband.pickDonor`
 tries every other card on both sides (0550–0552 and 0680/0681 refuse on the cmn, 0682 only on the RES: its u16[14]
-flag is 6 where 0542's is f; 0850, 0851 and 0852 give the same output), `SubbandCal` reads the backups as the links
+flag is 6 where 0542's is f, which turned out to be part of a path number; 0850, 0851 and 0852 give the same output), `SubbandCal` reads the backups as the links
 show them, finds the static variant from the EFS files (stock, or with the twins added when the module already
 runs) and patches both, and `NvbkModule` installs `rfcard_nvbk` with ksud. Built on the phone (Android's zlib), its
 images were byte-identical to the ones above (`4ddfc4d3…`, `8a09d47f…`), with the same ten file hashes. After the
@@ -757,19 +761,59 @@ RES; NV backups `4ddfc4d3…`,
 - **OnePlus 16** (PYB110): nine of the ten cards that read split B28 and n28 as shipped; only 0660 does not. Its cmn has another layout
   (1.42 is the chain) and is not handled.
 
+**A chain element's port is the card's own running number (2026-12-17).** An element of 1.44 is (type, device, port), and
+the tool used to compare all three. The port only counts the elements of its card. cmn 1.2 maps the three to a device
+of 1.1, and (type, device) plus that device's bus, manufacturer, product, revision and USIDs name the same element on any
+card. On the OnePlus 15, B28's antenna switch is (1, 52, 1) on 0305 and 0307 and (1, 52, 18) on 0310: bus 0x21,
+`0x217:0xd13`, USID 1 each time. `PortMap` in `res_subband.py` now writes the donor's chains in the base's numbers first, and
+RFCard Studio does the same. Two results change:
+
+- **OnePlus 15's 0301–0305 have donors after all**: 0306, 0307 and 0308, whose four B28 / n28 chains are theirs device for
+  device. All three give the same files. An earlier version of this section said no card has their front end.
+- **0850 is refused for 0542.** Its LNA 69 (`0x3C6:0x69`) is on bus 0x22, 0542's is on 0x23. It is another board, and the
+  07:24 build from it should not have been made.
+
+**u16[14..15] is two path numbers (2026-12-17).** What was read as a flag in u16[14]'s top nibble is the low part of the
+TX path number (RES 4.30 / 4.33, SM8850 4.33 / 4.36). 0305's n28 TX record on path 106 has 0xa06a, 0xc006: path 0x06a,
+TX path 0x06a. On all 254 stock card files read (OnePlus 13, 15, Ace 6T, myron; some cards are in two firmwares), 44,037 TX records repeat their path and 581,480
+RX records hold 0xfff, with no exception. Copying the donor's "flag" therefore wrote the donor's path number into the
+twins. With 0543 the two n28 TX twin records on 0542's path 221 named TX path 81, which 0542 does not have. Every sub-band
+RES built before this has it, **including the one on the phone (`52429ae9…`)**. It concerns n28's uplink on sub-band 1 only:
+LTE B28's tables are not changed by the split, and the cmn is unaffected. What the modem does with the wrong number is not
+known. Both tools now write the twin's own path, and check every record. 0542 + 0543 on its stock RES becomes `624ed102…`
+(was `97439d1a…`), with four u16 changed and nothing else.
+
 **Which donor to trust.** Leave-one-out: every card that splits B28 itself was given its sub-band 1 chains from each other
-card, and the result compared with its stock ones.
+card of its firmware, and the result compared with its stock ones (repeated on 2026-12-17 with elements compared by device).
 
-| Firmware | Donor has the same chain on every B28 / n28 path | Donor only partly alike |
+| Firmware | Same device chain on every B28 / n28 path | Only partly alike | Nearest card as donor |
+|---|---|---|---|
+| OnePlus 13 | 25 right, 0 wrong | 14 right, 6 wrong | 16 right, 0 wrong |
+| OnePlus 15 | 66 right, 15 wrong | 36 right, 228 wrong | 21 right, 0 wrong |
+| Ace 6T | 48 right, 0 wrong | 0 right, 42 wrong | 10 right, 0 wrong |
+| myron | 32 right, 0 wrong | 36 right, 56 wrong | 18 right, 0 wrong |
+
+(Pairs of cards; many cards are siblings. "Nearest" is the same-chain donor that shares the most paths on any band.) So
+the same B28 chains are not enough: 0300 has 0306's and gives another LNA setting. The 15 wrong pairs share at most 25 % of
+the base's paths, and the 171 right ones at least 30 %. A donor therefore counts only when all the base's B28 / n28
+chains are its own **and** it has at least a third of all the base's paths; of several, the nearest is taken. RFCard Studio
+installs nothing from another. The cut lies in the gap of these four firmwares; another one may need another.
+
+| Card without the split | Donor taken | Paths shared |
 |---|---|---|
-| OnePlus 13 | 29 right, 0 wrong | 24 right, 42 wrong |
-| OnePlus 15 | 93 right, 0 wrong | 12 right, 185 wrong |
-| Ace 6T | 48 right, 0 wrong | none |
+| OnePlus 13: 0540, 0542 | 0543 (0541 gives the same files) | 196 of 201, 201 of 201 |
+| OnePlus 13: 0840–0843 | 0850 (0851 and 0852 the same) | 97 of 222 to 114 of 225 |
+| OnePlus 15: 0301–0305 | 0308 (0306 and 0307 the same) | 141 of 256, 241 of 335, 282 of 413–418 |
+| Ace 6T: 0350, 0355 | 0352 (0351 and 0353 the same) | 188 of 227 |
 
-(Pairs of cards; many cards are siblings, so the pairs fall into 19 groups.) So passing the script's checks is not enough:
-a donor counts only when all the base's B28 / n28 chains are its own byte for byte. RFCard Studio installs nothing from
-another. Cards without the split that have such a donor: 0540 / 0542 (0541, 0543), 0840–0843 (0850–0852), and Ace 6T's
-0350 / 0355 (0351–0353). None on OnePlus 15: 0301–0305 match no card's front end.
+0800 and 0801 have 0541's and 0543's B28 chains but share 34 paths of over 300, so they get no donor.
+
+**Checked on the OnePlus 15, offline only.** 0305 with 0308: RX 96 → its twin changes LNA 03 → 07 (`0x217:0x835`), its
+switch 4a → 44 and the antenna switch 04 → 07. LTE TX 105 changes PA 80 → 9b, and NR TX 106 changes 83 → a0. RX 97's
+twin is a copy. After renaming paths, all 28 n28 records and all eight chains are those of stock 0308. cmn `d0fa9fc0…`,
+res `2fb1ef54…` on the stock RES. Over 975 pairs of cards (OnePlus 13, 15, Ace 6T), RFCard Studio and `res_subband.py`
+refuse the same 842 and build the same 133 byte for byte. No OnePlus 15 has run this. It also needs the twins'
+calibration, built from that phone's own NV backups, so the app's check has to pass on the phone first.
 
 **Choosing a donor for 0542.** 0850 matches 0542 on two of its four B28 paths. Counting distinct combinations of
 direction, technology/band list (ignoring sub-band) and device chain, 0850 shares 10 of 0542's 184 and 0543 shares
@@ -791,6 +835,8 @@ calibration does not depend on the donor: twins 218–221 are the same and both 
 changing the donor means writing cmn and res only. Jason chose 0543 the same day: RFCard Studio takes, of the donors with
 the card's B28 front end, the one that shares most of its paths, which for 0542 is 0543 (cmn `003c8662…`). 0541 gives the same files.
 
+(The 0850 column is what the tool built then; it now refuses 0850 for 0542.)
+
 **0543 as the answer sheet.** 0543 is 0542 with the split: same bands, same routes (RES field 5 byte for byte), cmn 1.17
 and 1.28 differ only in the hardware id (0x21e / 0x21f). What the tool makes of 0542 can therefore be compared whole. That
 showed two things it had missed, both in n28 only (LTE B28's tables do not change):
@@ -804,7 +850,8 @@ showed two things it had missed, both in n28 only (LTE B28's tables do not chang
 
 After that, 0542 + 0543's n28 table, index lists and count entry are 0543's, apart from path numbers; what is left is 0543's
 other split (NR band 41) and a build hash. The files written at 07:24 and 09:39 on 2026-12-17 lack both. With 0543: cmn
-`003c8662…` unchanged, res `74b20611…` on the RES above.
+`003c8662…` unchanged, res `74b20611…` on the RES above. (That still had the wrong TX path number in n28's two TX twin
+records, see above; without it, `cc5cff25…`.)
 
 **On the phone with 0543's split (2026-12-17).** Written from RFCard Studio at 09:39 (before the two fixes: cmn `003c8662…`,
 res `6d7ebcc1…`) and at 09:51 (with them: the same cmn, res `74b20611…`). Both read back byte for byte as the Python tool
@@ -852,10 +899,39 @@ none of the three IDs, and three of those cards also split both bands. The scan 
 whether 28B is enabled or whether the board has a working RF path for it.
 
 **What the hardware supports remains open.** [OnePlus lists the China OnePlus 13](https://www.oneplus.com/cn/13/specs)
-with B28A, n28A and n83A. We have no mapping from 0543 to a shipping board. One possible layout uses a switched
+with B28A, n28A and n83A. The next two blocks say what speaks for and against a 28B path on it. One possible layout uses a switched
 duplexer for each half on a shared TX/RX antenna and a single wideband filter on the other RX antenna. The chain
 settings alone cannot establish the antenna wiring, the number of filters or duplexers, or which parts are fitted
 on 0542. Whether RX sets the switch for LTE TX is also unknown.
+
+**The split follows the region (2026-12-17).** The bands of each card's RES routes were compared with the band lists on
+OnePlus's product pages. These match exactly, n83 aside, which no route of 0540–0543 has:
+
+| Model | B28 on the product page | Cards | Split |
+|---|---|---|---|
+| 13 India | 28 | 0540–0543 | 0541, 0543 only |
+| 13 China | 28A (and n83A) | 0540–0543 | 0541, 0543 only |
+| 13 Global | 28 | 0550–0552 | yes |
+| 13T China | 28A | 0560, 0562, 0564, 0566 | no |
+| 15 China | 28A | 0302–0305 | no |
+| 15 India | 28 | 0306–0308 | yes |
+| 15 Global | 28 | 0310–0313 | yes |
+| Ace 6T China | 28A | 0350, 0355 | no |
+| 15R India | 28 | 0351–0353 | yes |
+| 15R Global | 28 | 0600–0606 | yes |
+
+Cards of models listed with 28A do not split, cards of models listed with 28 do. The 16's China page lists 28A and 28B, and
+nine of the ten cards of its firmware that read split. So 0542 is most likely the China 13's card and 0543 the India 13's, the
+same front end otherwise. No card names its model; this is read from the bands.
+
+**28B looks like an add-on to the module (inference).** On the 31 OnePlus 13 cards with `0x3C6:0x67`, `0x68` and `0x69`,
+sub-band 0 always has switch 06, PA 0a and, on the main RX path, LNA 01. B5 / B18 / B19 / B26 (switch 04, LNA 01) and B8 (switch 09, PA 03, LNA
+02) are as fixed. Sub-band 1 varies by board: switch 01 or 05, PA 09 or 07, LNA 02, 03 or 04. So does B20, which on 0701–0704
+sits on the switch and PA positions 0543 gives to 28B. The OnePlus 15's `0x217:0xd13` shows the same: switch 04 for sub-band 0
+on all 54 cards that use it, 05, 07, 08 or 09 for sub-band 1. That reads as filters for 28A, B5 and B8 inside the module and
+28B on a spare port with a part of its own. 0542 uses none of the three positions 0543 gives to 28B. A passive part does not
+answer on RFFE, so the China board can lack it and still scan as 0543. This makes a missing 28B filter on 0542 more likely
+than not; only the field test or a look at the board can tell.
 
 **Field test.** Prefer TWM 9560 (783–803 MHz) with confirmed local coverage. Its centre and most of its bandwidth
 lie above sub-band 0. Record which paths the modem selects and measure reception on 218 and 219 separately.
