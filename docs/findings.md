@@ -830,6 +830,29 @@ filter it would get worse than on the stock files.
 there. Only 219: it is not. Neither: 28B does not work on this phone, and the sub-bands should be taken out (switch off in
 RFCard Studio, find combos, write).
 
+**How a phone that has 28B wires it: myron (2026-12-17).** myron is the POCO F8 Ultra (SM8850). Its xiaomi.eu OS3.0.310.0
+`modemfirmware_ww.img` (the file non-China hardware flashes) holds 34 cards, 1306–1381. Every one of them splits B28 and n28.
+Their 2.4 switch points are 0543's and 0850's entry for entry: on the downlink, sub-band 0 runs up to 9374 and sub-band 1
+starts at 9375, with both limits moving up for wider carriers. Per 1.42 twin, read from 1.44:
+
+| | 1315 / 1316 | 1306 / 1310 / 1311 | the other 26 (e.g. 1322, 1335) | 0543 |
+|---|---|---|---|---|
+| RX on the TX antenna, 0 → 1 | LNA 71 port 7 → LNA 70 port 6; switch 52.11 06 → 05, 52.12 00 → 01 | another LNA input | the same LNA port, its setting changes (e.g. 05 → 06) | LNA 69.0 01 → 02, switch 51.0 06 → 01 |
+| Other RX antennas | the same chain for both halves | the same | the same | the same (74 / 76) |
+| LTE TX, 0 → 1 | PA 68.1 0a → 08, switch 52.11 06 → 05 | PA setting | PA setting (e.g. 8e → 8f) | PA 67.0 0a → 09, no switch |
+| NR TX, 0 → 1 | as LTE | | | PA 0a → 09, switch 51.0 06 → 01 |
+| B28 / n28 RX antennas (RES) | 4 (182 LTE, 518 n28 band entries at 4) | | 2 | 2 |
+
+1315 / 1316 also have a second TX path on another antenna (PA 68.2 through switches 258 / 257: 308 / 318 → 309 / 319). It
+is the same for both halves, maybe for SRS antenna switching (not traced).
+
+So a phone that ships with 28B is laid out the way 0543's chains read: two duplexers on the antenna that transmits, picked
+by a switch, and one filter for all of B28 on every other antenna. 1306–1316 put each half on its own LNA input as well.
+One difference: 0543's LTE TX twin leaves the switch alone while its NR TX twin moves it, where myron moves it on both. It
+may be that 0543's RX path sets the shared switch; this has not been shown. The devices and switch parts are not the
+same as the OnePlus 13's, so the setting values (06, 05, 01) say nothing across boards. This does not show whether 0542's
+board has the second filter; the test above still decides that. Read with `Cmn` from `res_subband.py`.
+
 **The calibration side** (`SubbandCheck`, `SubbandCal`) names no item, variant or phone. It takes every VTNV file in the
 backups, finds the static variant from EFS, and requires: calibration on band 28 for every path and technology the cmn says
 the card serves it on; EFS holding the dynamic backup's copy (or the built one) of each item it changes, which shows the modem
