@@ -740,7 +740,8 @@ place and would let the calibration be removed under it.
 #### Any card, any phone: what the files say by themselves (2026-12-17)
 
 `res_subband.py` and RFCard Studio no longer need a donor that splits exactly B28 and n28, or an SM8750 RES. For 0542 on
-0850 both still write the same files (cmn `e58852d5…`, res `812007d7…` on the stock RES; NV backups `4ddfc4d3…`,
+0850 both still wrote the same files before the fix to n28's counts below (cmn `e58852d5…`, res `812007d7…` on the stock
+RES; NV backups `4ddfc4d3…`,
 `8a09d47f…`).
 
 - **Field 2.3–2.6.** A 2.4 entry spans EARFCNs and a 2.6 entry kHz, so the span names the band: B28 is 9210–9659 /
@@ -787,8 +788,22 @@ on 218 / 219, no crash) says nothing about whether a signal gets through. It may
 cmn received on path 73. Whether 0542's board has 0543's second filter fitted at all cannot be read from the files. The
 calibration does not depend on the donor: twins 218–221 are the same and both NV backups come out byte for byte alike, so
 changing the donor means writing cmn and res only. Jason chose 0543 the same day: RFCard Studio takes, of the donors with
-the card's B28 front end, the one that shares most of its paths, which for 0542 is 0543 (cmn `003c8662…`, res `6d7ebcc1…` on
-the RES above). 0541 gives the same files.
+the card's B28 front end, the one that shares most of its paths, which for 0542 is 0543 (cmn `003c8662…`). 0541 gives the same files.
+
+**0543 as the answer sheet.** 0543 is 0542 with the split: same bands, same routes (RES field 5 byte for byte), cmn 1.17
+and 1.28 differ only in the hardware id (0x21e / 0x21f). What the tool makes of 0542 can therefore be compared whole. That
+showed two things it had missed, both in n28 only (LTE B28's tables do not change):
+
+- **4.7** (SM8850: 4.8; LTE 4.4 / 4.5) says, per band, how many RX and TX records its path table has, and lists indexes
+  into them. n28's stayed at 12 / 2 with the old indexes where 0543 has 24 / 4. On all 137 stock cards read the counts are
+  the tables' (checked now, for every band), and every list element of a split n28 has field 8 = 0 and 9 = 0xFFFF.
+- **u16[12]**: 0543 gives n28 ids of its own, 18–1b, where 0542's n28 shares c / d with the other low bands; the tool gave
+  the twins e / f. The donor's are used now when it has the base's front end and no other band of the base has them (Ace
+  6T's 0350 uses 18 elsewhere, so it keeps e / f).
+
+After that, 0542 + 0543's n28 table, index lists and count entry are 0543's, apart from path numbers; what is left is 0543's
+other split (NR band 41) and a build hash. The files written at 07:24 and 09:39 on 2026-12-17 lack both. With 0543: cmn
+`003c8662…` unchanged, res `74b20611…` on the RES above.
 
 **The calibration side** (`SubbandCheck`, `SubbandCal`) names no item, variant or phone. It takes every VTNV file in the
 backups, finds the static variant from EFS, and requires: calibration on band 28 for every path and technology the cmn says

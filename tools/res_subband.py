@@ -61,9 +61,11 @@ NONE16 = 0xFFFF
 # RES field 4 per modem generation: the record size, and (path tables, per-band index lists) per technology. The columns
 # the sub-bands touch are the same u16s in both.
 RES_LAYOUTS = (
-    {"record": 104, LTE: (30, 21), NR: (33, 24)},  # SM8750 (OnePlus 13)
-    {"record": 96, LTE: (33, 22), NR: (36, 25)},   # SM8850 (OnePlus 15, Ace 6T)
+    {"record": 104, LTE: (30, 21), NR: (33, 24), "counts": {LTE: 4, NR: 7}},  # SM8750 (OnePlus 13)
+    {"record": 96, LTE: (33, 22), NR: (36, 25), "counts": {LTE: 5, NR: 8}},   # SM8850 (OnePlus 15, Ace 6T)
 )
+# In a band's count entry: the one list (of the field 4s) whose record indexes are TX ones; the others' are RX
+TX_LIST = 6
 
 
 # ---------------------------------------------------------------- protobuf entries
@@ -526,6 +528,67 @@ def record_groups(rows, rx_rows, by_run):
     return runs([(block[r[8]] if r[8] != NONE16 else None, r[13] >> 8) for r in rows])
 
 
+def count_items(f4, tech, layout):
+    """4.4 / 4.7 (SM8850: 4.5 / 4.8): per band, in the path tables' order, how many RX and TX records its table has (the
+    two field 3s) and lists of indexes into them (the field 4s). Returns (its entry, its sub-entries, the band items)."""
+    parent = only(f4, layout["counts"][tech])
+    inner = entries(parent[2])
+    return parent, inner, [e for e in inner if e[0] == 2 and e[1] == 2]
+
+
+def check_counts(f4, layout):
+    """Every band's counts are its table's. True of every band of the 137 stock cards read."""
+    for tech in (LTE, NR):
+        _, order, tables = band_tables(f4, tech, layout)
+        items = count_items(f4, tech, layout)[2]
+        assert [band_key(e[2]) for e in items] == sorted(order, key=order.get), "count entries follow the tables"
+        for item, table in zip(items, tables):
+            records = table_records(table, layout["record"])
+            counts = [{x[0]: x[2] for x in entries(e[2])}.get(1, 0) for e in entries(item[2]) if e[0] == 3]
+            assert counts == [len(records.get(1, [])), len(records.get(2, []))], f"band {band_key(item[2])}: record counts"
+
+
+def update_counts(item, donor_item, sizes, rx_new, tx_new):
+    """A band's count entry after its table grew. On every stock card that splits n28 each list element also has
+    fields 8 and 9, the same on all of them, and no element of an unsplit n28 has; they are taken from the donor."""
+    def elements(entry):
+        return [y for e in entries(entry[2]) if e[0] == 4 for y in entries(e[2]) if y[0] == 2 and y[1] == 2]
+
+    marks = {b"".join(x[3] for x in entries(y[2]) if x[0] in (8, 9)) for y in elements(donor_item)}
+    if len(marks) != 1 or any(x[0] >= 8 for y in elements(item) for x in entries(y[2])):
+        raise SystemExit("the split band's count entry is not marked as on the stock cards")
+    mark = entries(marks.pop())
+    inner = entries(item[2])
+    for e, size in zip([e for e in inner if e[0] == 3], sizes, strict=True):
+        fields = entries(e[2])
+        setv(only(fields, 1), size)
+        setv(e, join(fields))
+    for k, e in enumerate([e for e in inner if e[0] == 4]):
+        fields = entries(e[2])
+        for y in fields:
+            if y[0] != 2 or y[1] != 2:
+                continue
+            element = entries(y[2])
+            for x in element:
+                if x[0] == 1:  # absent: record 0, which stays first
+                    setv(x, (tx_new if k == TX_LIST else rx_new)[x[2]])
+            setv(y, join(element + [list(m) for m in mark]))
+        if fields:
+            setv(e, join(fields))
+    setv(item, join(inner))
+
+
+def donor_pair_ids(records, donor_records, donor_twins, taken):
+    """{the base's pair id: the donor's} where the donor gave its split band ids of its own (0543's n28 has 18-1b where
+    0542's shares c / d with the other low bands) and the base uses none of them on another band; else {}."""
+    ids = lambda rows: sorted({r[12] for r in rows if r[12] != NONE16})
+    base = ids(records[1])
+    lower = ids(r for r in donor_records[1] if r[4] in donor_twins)
+    if len(base) != len(lower) or set(ids(donor_records[1])) & taken:
+        return {}
+    return dict(zip(base, lower))
+
+
 def donor_rules(records, twins):
     """Per sub-table, the donor's A -> B rules: u16[12] step, u16[14] flag map, and value maps of the other columns."""
     rules = {}
@@ -561,7 +624,8 @@ def donor_rules(records, twins):
     return rules
 
 
-def add_res_twins(raw, donor_raw, split, base_twins, donor_twins):
+def add_res_twins(raw, donor_raw, split, base_twins, donor_twins, same_front_end=False):
+    """same_front_end: the donor has the base's chain on every split path, so its record ids fit the base too."""
     top = entries(raw)
     f4_entry = only(top, 4)
     f4 = entries(f4_entry[2])
@@ -571,11 +635,9 @@ def add_res_twins(raw, donor_raw, split, base_twins, donor_twins):
         raise SystemExit("the donor's RES field 4 has another layout")
     size = layout4["record"]
     report = []
-    used12 = set()
-    for e in f4:
-        if layout4[LTE][0] <= e[0] <= layout4[NR][0]:
-            for rows in table_records(e, size).values():
-                used12 |= {r[12] for r in rows}
+    ids12 = [(e, {r[12] for rows in table_records(e, size).values() for r in rows})
+             for e in f4 if layout4[LTE][0] <= e[0] <= layout4[NR][0]]
+    used12 = set().union(*(ids for _, ids in ids12))
     for (tech, band) in sorted(split):
         if tech not in layout4:
             continue
@@ -593,6 +655,8 @@ def add_res_twins(raw, donor_raw, split, base_twins, donor_twins):
         table = tables[order[(tech, band)]]
         records = table_records(table, size)
         by_run = twins_follow_runs(donor_records[1], donor_twins)
+        taken = set().union(*(ids for e, ids in ids12 if e is not table)) - {NONE16}
+        pair_ids = donor_pair_ids(records, donor_records, donor_twins, taken) if same_front_end else {}
         rx_new, rx_twin = None, None
         new_tables = {}
         added = {}
@@ -618,6 +682,7 @@ def add_res_twins(raw, donor_raw, split, base_twins, donor_twins):
             out = []
             for role, k in layout:
                 r = list(rows[k])
+                r[12] = pair_ids.get(r[12], r[12])
                 for col in (8, 9):
                     if r[col] == NONE16:
                         continue
@@ -629,7 +694,7 @@ def add_res_twins(raw, donor_raw, split, base_twins, donor_twins):
                     r[4] = base_twins[r[4]]
                     if r[12] != NONE16:
                         r[12] += rule["step"]
-                        if r[12] in used12:
+                        if r[12] in (taken if pair_ids else used12):
                             raise SystemExit(f"band {band}: pair id {r[12]} is already used by the base")
                     path = r[14] & 0xFFF
                     if path not in base_twins:
@@ -652,6 +717,8 @@ def add_res_twins(raw, donor_raw, split, base_twins, donor_twins):
             added[sub] = sum(role == "b" for role, _ in layout)
             if sub == 1:
                 rx_new, rx_twin = new_index, twin_index
+            else:
+                tx_new = new_index
         tbl = entries(table[2])
         for e in tbl:
             setv(e, b"".join(struct.pack(f"<{size // 2}H", *r) for r in new_tables[e[0]]))
@@ -674,6 +741,10 @@ def add_res_twins(raw, donor_raw, split, base_twins, donor_twins):
             setv(e, join(lists))
         setv(item, join(inner))
         setv(index_parent, join(parent))
+        counts, counts_inner, items = count_items(f4, tech, layout4)
+        update_counts(items[order[(tech, band)]], count_items(donor_f4, tech, layout4)[2][donor_order[(tech, band)]],
+                      [len(new_tables[1]), len(new_tables[2])], rx_new, tx_new)
+        setv(counts, join(counts_inner))
         report.append({"technology": tech, "band": band, "added_records": added,
                        "rules": {sub: {"pair_id_step": r["step"], "flags": r["flags"],
                                        "maps": {str(c): {hex(k): hex(v) for k, v in m.items()}
@@ -716,6 +787,7 @@ def check(base_cmn, new_cmn, base_res, new_res, donor_cmn, twins, split):
     old_f4 = entries(only(entries(base_res), 4)[2])
     changed = [k for k, (a, b) in enumerate(zip(old_f4, f4)) if a[3] != b[3] and join([a]) != join([b])]
     layout4 = res_layout(f4)
+    check_counts(f4, layout4)
     for tech in (LTE, NR):
         table_no, _ = layout4[tech]
         for e in f4:
@@ -749,7 +821,8 @@ def main():
     donor_id = base_card_id(args.donor)
 
     new_cmn, split, twins, cmn_report = add_cmn_sub_bands(base_cmn, donor_cmn)
-    new_res, res_report = add_res_twins(base_res, donor["raw"], set(split), twins, Cmn(donor_cmn).twins())
+    new_res, res_report = add_res_twins(base_res, donor["raw"], set(split), twins, Cmn(donor_cmn).twins(),
+                                        all(t["same_chain"] for t in cmn_report))
     check(base_cmn, new_cmn, base_res, new_res, donor_cmn, twins, set(split))
 
     cmn_item = next(item for item in base["items"] if item.get("path", "").endswith("_cmn.dat"))
