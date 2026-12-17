@@ -746,7 +746,8 @@ RES; NV backups `4ddfc4d3…`,
 
 - **Field 2.3–2.6.** A 2.4 entry spans EARFCNs and a 2.6 entry kHz, so the span names the band: B28 is 9210–9659 /
   27210–27659, B28 / n28 is 703–748 / 758–803 MHz. On every card read (OnePlus 13, 15, Ace 6T) B28 + n28 is two entries of
-  each field. cmn NR band 41 (its number, not n41) has a 2.6 entry with n28's uplink range. Added to a card that splits
+  each field. cmn NR band 41 (its number, not n41) has a 2.6 entry with n28's uplink range; it is probably n83, the
+  uplink-only band on 703–748 MHz, which oneplus.com lists for the China OnePlus 13 as n83A. Added to a card that splits
   LTE band 40 itself (EARFCN 39650–41589, so B41), they go ahead of its own entries within each field, as on the stock cards.
 - **RES on SM8850** (OnePlus 15, Ace 6T): path tables 4.33 / 4.36 with 96-byte records, index lists 4.22 / 4.25. The u16s
   used here are in the same places. Twins follow a whole antenna block (A A B B a a b b), not each path's run as on 0850.
@@ -804,6 +805,30 @@ showed two things it had missed, both in n28 only (LTE B28's tables do not chang
 After that, 0542 + 0543's n28 table, index lists and count entry are 0543's, apart from path numbers; what is left is 0543's
 other split (NR band 41) and a build hash. The files written at 07:24 and 09:39 on 2026-12-17 lack both. With 0543: cmn
 `003c8662…` unchanged, res `74b20611…` on the RES above.
+
+**On the phone with 0543's split (2026-12-17).** Written from RFCard Studio at 09:39 (before the two fixes: cmn `003c8662…`,
+res `6d7ebcc1…`) and at 09:51 (with them: the same cmn, res `74b20611…`). Both read back byte for byte as the Python tool
+builds them, and every band's counts match its table. The calibration module stayed as it was, without a phone restart. The
+modem was still up three minutes after the second write, with both SIMs in service (FET on B28 9310, TWM on B3 1275). The only modem
+failures logged are "Crash injected via Diag" at each write, which is how the app restarts the modem.
+
+**Is the hardware for 28B there?** Not known. oneplus.com gives the China OnePlus 13 B28A, n28A and n83A only. No list of which
+phone loads 0543 was found. What 0543's chains suggest (inference; no board was looked at):
+
+| 0542 path → twin (0543's) | Sub-band 0 → 1 | Reads as |
+|---|---|---|
+| 73 → 218 (75), RX | switch 51 06 → 01, LNA 01 → 02 | the antenna that also transmits: a filter per half |
+| 77 → 220 (78), LTE TX | PA 0a → 09 | a filter per half |
+| 79 → 221 (81), NR TX | PA 0a → 09, switch 51 06 → 01 | a filter per half |
+| 74 → 219 (76), RX | nothing | a receive-only antenna: one filter for all of B28 |
+
+So if 0542's board lacks the second filter, 28B may still come in on 74 / 219 alone: weaker, and with no good uplink, so as a
+secondary carrier at best. FET's 9435 (778–783 MHz) lies in both halves, and the split moves it to sub-band 1, so without the
+filter it would get worse than on the stock files.
+
+**To test** where TWM's 9560 or FET's 9435 is on air: record the signal of 218 and 219 separately. Both hear it: the filter is
+there. Only 219: it is not. Neither: 28B does not work on this phone, and the sub-bands should be taken out (switch off in
+RFCard Studio, find combos, write).
 
 **The calibration side** (`SubbandCheck`, `SubbandCal`) names no item, variant or phone. It takes every VTNV file in the
 backups, finds the static variant from EFS, and requires: calibration on band 28 for every path and technology the cmn says
