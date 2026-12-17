@@ -939,6 +939,68 @@ A usable signal on either path establishes reception on that path under the test
 cannot identify a missing component. Check uplink separately with a confirmed B28 transmission. FET 9435 (778–783 MHz)
 fits in both halves, so it can reveal a regression against stock 0542 even when upper-band coverage remains uncertain.
 
+**Field test on 0542 (2026-12-17): 28B receives on the RX-only antenna alone and cannot transmit.** TWM 9560 (PCI 342,
+783-803 MHz), the phone locked to B28, the card carrying 0543's split and the twins' calibration. LTE ML1 log 0xB193 gives
+RSRP per receiver (`Rx0` device 0, `Rx1` device 1; medians):
+
+| Channel | Paths | Samples | Rx0 (main) | Rx1 (RX only) |
+|---|---|---:|---:|---:|
+| FET 9310, sub-band 0 | 73 / 74 | 612 | -85.8 dBm | -84.6 dBm |
+| TWM 9560, sub-band 1 | 218 / 219 | 34 | -128.7 dBm | -97.2 dBm |
+
+Path 218 is about 31 dB below 219, at the noise floor, while its sub-band 0 twin is level with the other antenna. The uplink
+was tuned as intended (27560, rfm device 13, path 220, both antenna switch positions). 0xB062 has 86 preambles on it,
+target power ramping from -104 dBm, and no random access response; FET on 9310 was answered at the first preamble 26 times
+out of 26. The phone camps on 9560, T300 expires, NAS gives up, so it shows bars and has no service. 218 and 220 share the
+28B port 0543 uses, so nothing usable is on that port of this board. That, the 28A of the product page and the 28A limit
+below all fit a China board without the part. A 28B part on another port is not ruled out.
+
+So as a PCell the split does harm on 0542 (as an SCell it is usable, below): 9560 can be camped on but not used, and FET 9435 (778-783 MHz), which 28A's filter
+passes, is sent to 218 / 220 as well (expected to lose its main antenna and uplink; not measured).
+
+**9560 as a receive-only SCell on 0542 (2026-12-17): it works.** Slot 1 (TWM) set to LTE only, traffic bound to its
+rmnet, RRC (0xB0C0), PDSCH (0xB173) and per-antenna RSRP (0xB193) recorded. Same override and split as the field test.
+
+- The UE capability TWM received has 122 combos, 32 with B28. B28 is there receive-only under a B1, B3 or B7 PCell. There is
+  **no B8 + B28**. At this site the phone picks B8 3525 by itself, and the network then neither measures nor adds 9560
+  (it gave B8 + B7 2850 + B1 250).
+- With the band list at B1 / B3 / B7 / B28 (registered without B28 first, then B28 added), the next RRC connection
+  measured 9560 and added it in all three configurations seen: PCell B3 1275 PCI 140, PCell B3 1275 PCI 100 and PCell B1 250
+  PCI 342. The decoded add (PCI 140) has no UL carrier for 9560, only CQI on the PCell's PUCCH.
+- Traffic depends on the cell. Under PCI 140 and PCI 100 9560 had next to none (4 transport blocks, then 0). Under PCI 342:
+
+| Component | Blocks | Passed | Delivered | Average MCS |
+|---|---|---|---|---|
+| B1 250 (PCell) | 7225 | 91% | 17.3 MB | 18.2 |
+| B7 2850 | 6720 | 91% | 13.2 MB | 17.6 |
+| B28 9560 | 5734 | 92% | 7.4 MB | 16.9 |
+
+- 9560 ran on one layer (5733 of 5734 blocks). Per antenna it read -127.9 / -97.0 dBm (737 samples), as in the field test.
+- This shows the SCell carries data, not that the total is faster: about 30 Mbps in that stretch, against 40 Mbps for
+  B8 + B7 + B1 a few minutes earlier on another PCell. There was no like-for-like comparison.
+
+**Blocking 9560 as PCell only (2026-12-17): `blacklist_freq_list`.** `/nv/item_files/modem/lte/rrc/efs/blacklist_freq_list`
+(slot 1) and `..._Subscription01` (slot 2) hold LTE DL EARFCNs, u32 little-endian, no header or count. Neither exists on the
+phone as shipped, and no MCFG has one; the layout was taken from `/nv/reg_files/modem/lte/rrc/csp/pref_freq_list`, which the
+same function reads and 16 MCFGs carry. Written for slot 1 only: `58 25 00 00` (a regular file, `efs_rw.py put`), then the modem
+was restarted.
+
+- At start-up it logged `CSP: 1 blacklisted freq read from EFS` for slot 1 and `No blacklist pref freq from EFS` for slot 2.
+- SCell: not blocked. With B1 / B3 / B7 / B28 allowed, B1 250 (PCI 342) got 9560 and B7 2850. Two downloads of 90 MB ran at 62
+  and 64 Mbps; 9560 delivered 52 MB, 91% of 21,395 blocks, one layer. Why this run was faster than the first was not tested.
+- PCell: blocked. With B28 alone allowed the modem acquired 9560, read SIB1, logged `Earfcn 9560 is a blacklisted earfcn`
+  and moved on. It then tried FET 9310, where the TWM SIM was refused: with only B28 allowed, slot 1 has no service.
+- Not tested: idle reselection and a network-commanded handover to 9560.
+- The list goes with the slot, not the SIM. To undo: `efs_rw.py rm` the file, restart the modem.
+
+**The B28 limit outside the RF card.** Before that test the modem never tuned to 9560: its band scans of B28 covered
+756.8-789.3 MHz, 28A. `/nv/item_files/modem/lte/ML1/update_band_range` limits LTE bands: `<u32 count>` and three
+`<u32 band><u32 first><u32 last>` entries, 40 bytes; here 1, 28, 9210, 9510. The modem restores it at each start from the
+static NV backup. The one fix-signal-oneplus13 v4.1 serves has it for RF 2 and 3 (record kind 0x02, an EFS path and its
+content); the partition of this CPH2653 firmware does not. The Ace 6T's MCFG files carry the same entry.
+`oem_nvbk_patch.py --lift-band 28` takes the entry out (38 bytes differ: 6 of the entry, the sub-file's SHA-256). After a
+restart both EFS copies read as zeros, all ten calibration files are still the twins' and the modem found 9560.
+
 **B28 / n28 on myron (POCO F8 Ultra, SM8850, 2026-12-17).** The xiaomi.eu OS3.0.310.0 installer selects
 `modemfirmware_ww.img` for non-China hardware. All 34 RF cards extracted from that image match its
 `mbn_ota.md5sum` manifest. All split B28 and n28. The card selected on any particular handset is unknown.

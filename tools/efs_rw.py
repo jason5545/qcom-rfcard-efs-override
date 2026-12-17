@@ -21,8 +21,10 @@ from qcsuper.protocol.efs2 import (EFS2_DIAG_CLOSE, EFS2_DIAG_OPEN, EFS2_DIAG_ST
                                    EFS2_DIAG_UNLINK, EFS2_DIAG_WRITE)
 
 import re
-# Only the RF card override pair (any card number) and a probe file may be written or removed.
-ALLOWED_RE = re.compile(r"^/rfc/(efs_override_probe\.tmp|\d{4}_0_(res|cmn)\.dat)$")
+# Only the RF card override pair (any card number), a probe file and the LTE EARFCN blacklist (u32 EARFCNs, no
+# header; one file per SIM slot, absent on a stock phone) may be written or removed.
+ALLOWED_RE = re.compile(r"^(/rfc/(efs_override_probe\.tmp|\d{4}_0_(res|cmn)\.dat)"
+                        r"|/nv/item_files/modem/lte/rrc/efs/blacklist_freq_list(_Subscription01)?)$")
 # RF calibration items (rfnv_twin_cal.py) may be overwritten, never removed: they are factory data.
 PUT_ONLY_RE = re.compile(r"^/nv/item_files/rfnv/000\d{5}$")
 ENOENT = 2
