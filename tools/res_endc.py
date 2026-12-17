@@ -21,7 +21,8 @@ resource values are the same on both cards; only the sig_path numbers differ. So
 replacing its paths (votes learned from rows both cards carry, EN-DC rows first) and keeping the rest. The rows are
 checked against the base card's own cmn: bands of one row must not share a receive chain or an LNA input, nor set
 an antenna switch port to different states where the stock rows never do, nor hold one RX PLL
-(resource_receivers; no stock row of any card does); path pairs between two mid/high bands (LTE or NR on the same
+(resource_receivers; no stock row of any card does); no component may hold a receiver the base card's own resources
+never name; two bands with UL must not transmit on one device (EndcTranslator.trackers); path pairs between two mid/high bands (LTE or NR on the same
 front end: n1, n3, n7 ride B1, B3, B7's paths) must be ones the stock rows show together. n77 / n78 / n79 run on
 their own receive chains (0542: 136-139), so their pairs with other bands are not held to that. Two carriers of
 one band (intra-band, two components or the carriers of one contiguous component) use the same paths: the
@@ -184,8 +185,12 @@ def resource_receivers(values):
     return held
 
 
+def tx_paths(values):
+    return [v for v in values[10:14:2] if v != 255]
+
+
 def tx_count(values):
-    return sum(v != 255 for v in values[10:14:2])
+    return len(tx_paths(values))
 
 
 REASSIGN_LIMIT = 200_000
@@ -412,7 +417,8 @@ def record_expression(bgs):
 
 
 def cmn_paths(cmn_raw):
-    """sig_path -> (receive chain byte, LNA inputs, {(switch device, port): state}) from the card's cmn."""
+    """sig_path -> (receive chain byte, LNA inputs, {(switch device, port): state}, envelope tracker outputs) from
+    the card's cmn."""
     inner = protobuf_fields(field(protobuf_fields(cmn_raw), 1)[6])
     paths = []
     for entry in protobuf_fields(field(inner, 31)[6]):
@@ -425,6 +431,7 @@ def cmn_paths(cmn_raw):
         receive = None
         lna = set()
         switches = {}
+        trackers = set()
         for element in protobuf_fields(chain):
             if element[0] != 2:
                 continue
@@ -442,7 +449,9 @@ def cmn_paths(cmn_raw):
                 lna.add((device, port))
             elif kind == 1 and setting:
                 switches[(device, port)] = setting[0]
-        out[path] = (receive, frozenset(lna), switches)
+            elif kind == 2:
+                trackers.add((device, port))
+        out[path] = (receive, frozenset(lna), switches, frozenset(trackers))
     return out
 
 
@@ -504,6 +513,12 @@ class EndcTranslator:
         # Resource pairs that hold a PLL together on two bands of one base row (resource_receivers); empty on every
         # stock card.
         self.shared_receivers = set()
+        # The receivers the base card's own resources name. A donor of another chip can name more: myron's n78 on the
+        # fourth PLL (0xA9 / 0x66) made the OnePlus 13's modem crash when the network set it up (2026-12-17,
+        # rfdevice_trx_path_alloc.cpp:3945 get_channel_based_rx_alloc).
+        self.receivers = set().union(*(resource_receivers(v) for v in stock.r31 + stock.r61))
+        # Transmit path sets of two UL components on one device that a stock row has all the same.
+        self.shared_tx = set()
         # The base's own resources per (technology, band, RX count, TX count), and its own contiguous resource lists
         # per (technology, band, DL class, TX count of the first carrier), for components whose translated resources
         # do not pass (reassign).
@@ -541,6 +556,9 @@ class EndcTranslator:
                             self.pairs.update(frozenset((p, q)) for p in resource_paths(va) for q in resource_paths(vc))
                             if resource_receivers(va) & resource_receivers(vc):
                                 self.shared_receivers.update({(tuple(va), tuple(vc)), (tuple(vc), tuple(va))})
+                            if a["ul"] and c["ul"] and self.trackers(va) & self.trackers(vc):
+                                ta, tc = frozenset(tx_paths(va)), frozenset(tx_paths(vc))
+                                self.shared_tx.update({(ta, tc), (tc, ta)})
                             sa = self.switches(rx_paths(va))
                             sc = self.switches(rx_paths(vc))
                             self.mixed_switches.update(k for k in sa.keys() & sc.keys() if sa[k] != sc[k])
@@ -549,11 +567,19 @@ class EndcTranslator:
         self.own = {key: sorted(values) for key, values in own.items()}
         self.own_contiguous = {key: sorted(values) for key, values in own_contiguous.items()}
         self.plans = {}
+        self.checked = {}
+
+    def trackers(self, values):
+        """The envelope tracker outputs behind a resource's transmit paths: one per transmit device. On 0542 output 0 is
+        rfm device 12 (B3's path 46, n78's 141) and output 1 device 13 (B3's 45, B7's 61, B8's 66), as traced on
+        2026-12-17. B3 on 46 with n78 on 141 crashed the modem: rf_nr5g_scout_cfg.c:1287 slot already taken, rfm_dev 12.
+        Stock rows have two UL bands on one output only for a few pairs (shared_tx), and never on 0542."""
+        return set().union(*(self.cmn[p][3] for p in tx_paths(values) if p in self.cmn))
 
     def switches(self, paths):
         out = {}
         for p in paths:
-            out.update(self.cmn.get(p, (None, frozenset(), {}))[2])
+            out.update(self.cmn.get(p, (None, frozenset(), {}, frozenset()))[2])
         return out
 
     def translate_values(self, comp, values):
@@ -597,6 +623,9 @@ class EndcTranslator:
             return f"{label} repeat a sig_path"
         if resource_receivers(va) & resource_receivers(vc) and (tuple(va), tuple(vc)) not in self.shared_receivers:
             return f"{label} hold one receiver"
+        if a["ul"] and c["ul"] and self.trackers(va) & self.trackers(vc) and (
+                frozenset(tx_paths(va)), frozenset(tx_paths(vc))) not in self.shared_tx:
+            return f"{label} transmit on one device"
         ra, rc = rx_paths(va), rx_paths(vc)
         chains_a = {self.cmn[p][0] for p in ra if p in self.cmn} - {None}
         chains_c = {self.cmn[p][0] for p in rc if p in self.cmn} - {None}
@@ -627,20 +656,50 @@ class EndcTranslator:
             return f"{tag(comp)} carriers share a PLL but not its receivers"
         return None
 
+    def check_one(self, comp, elements):
+        """None when a component's resources are right by themselves, else why not."""
+        if any(resource_receivers(v) - self.receivers for v in elements):
+            return f"{tag(comp)} holds a receiver the base card does not have"
+        for va, vc in itertools.combinations(elements, 2):
+            if resource_receivers(va) & resource_receivers(vc):
+                return f"{tag(comp)} contiguous carriers share receivers"
+        return None
+
+    def check_two(self, a, ea, c, ec):
+        """None when two components' resources may share a row, else why not; kept, for first_passing asks often."""
+        key = (a["tech"], a["band"], a["ul"], ea, c["tech"], c["band"], c["ul"], ec)
+        if key not in self.checked:
+            same = (a["tech"], a["band"]) == (c["tech"], c["band"])
+            self.checked[key] = next(filter(None, (
+                self.check_same_band(a, va, vc) if same else self.check_pair(a, va, c, vc) for va in ea for vc in ec)), None)
+        return self.checked[key]
+
     def check(self, parts):
         """None when a row of (component, resources) passes, else why not."""
-        for comp, elements in parts:
-            for va, vc in itertools.combinations(elements, 2):
-                if resource_receivers(va) & resource_receivers(vc):
-                    return f"{tag(comp)} contiguous carriers share receivers"
-        for (a, ea), (c, ec) in itertools.combinations(parts, 2):
-            same = (a["tech"], a["band"]) == (c["tech"], c["band"])
-            for va in ea:
-                for vc in ec:
-                    reason = self.check_same_band(a, va, vc) if same else self.check_pair(a, va, c, vc)
-                    if reason:
-                        return reason
-        return None
+        parts = [(comp, tuple(map(tuple, elements))) for comp, elements in parts]
+        return next(filter(None, itertools.chain(
+            (self.check_one(comp, elements) for comp, elements in parts),
+            (self.check_two(a, ea, c, ec) for (a, ea), (c, ec) in itertools.combinations(parts, 2)))), None)
+
+    def first_passing(self, comps, options):
+        """The first combination in itertools.product order that passes [check], or None. Every check is of one
+        component or of two, so a choice that fails with an earlier one is left with all that would follow it."""
+        options = [[o for o in (tuple(map(tuple, choice)) for choice in choices) if self.check_one(comp, o) is None]
+                   for comp, choices in zip(comps, options)]
+        picked = []
+
+        def search(i):
+            if i == len(comps):
+                return True
+            for o in options[i]:
+                if all(self.check_two(comps[j], picked[j], comps[i], o) is None for j in range(i)):
+                    picked.append(o)
+                    if search(i + 1):
+                        return True
+                    picked.pop()
+            return False
+
+        return picked if search(0) else None
 
     def plan_row(self, row, comps, lower):
         """plan() of a donor route row, once per row."""
@@ -681,10 +740,9 @@ class EndcTranslator:
                         options.append([exact[i]])
                     else:
                         options.append([])
-                for combo in itertools.product(*options):
-                    if self.check(list(zip(comps, combo))) is None:
-                        lowered = [i for i in chosen if rd.rx_layers(comps[i]["descriptor"]) == 4]
-                        return list(combo), lowered
+                combo = self.first_passing(comps, options)
+                if combo is not None:
+                    return combo, [i for i in chosen if rd.rx_layers(comps[i]["descriptor"]) == 4]
         return self.reassign(comps, exact, lower, reasons[0])
 
     def reassign(self, comps, exact, lower, reason):
@@ -715,12 +773,11 @@ class EndcTranslator:
             count *= len(choices)
         if count > REASSIGN_LIMIT:
             return None, reason
-        for combo in itertools.product(*options):
-            if self.check(list(zip(comps, combo))) is None:
-                lowered = [i for i, (comp, values) in enumerate(zip(comps, combo))
-                           if rd.rx_layers(comp["descriptor"]) == 4 and len(rx_paths(values[0])) == 2]
-                return list(combo), lowered
-        return None, reason
+        combo = self.first_passing(comps, options)
+        if combo is None:
+            return None, reason
+        return combo, [i for i, (comp, values) in enumerate(zip(comps, combo))
+                       if rd.rx_layers(comp["descriptor"]) == 4 and len(rx_paths(values[0])) == 2]
 
 
 def encode_list(indexes):

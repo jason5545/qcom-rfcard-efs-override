@@ -11,7 +11,8 @@ The rules, each read from the stock rows of 137 cards (docs/findings.md, «What 
 
 - receivers: two components of different bands never hold one receiver or RX PLL (resource_receivers); two carriers
   of one band hold the same receivers and PLL or none in common; the carriers of a contiguous NR component hold
-  receivers of their own; every contiguous component resolves to a 5.65 / 5.66 list of its class's length.
+  receivers of their own; every contiguous component resolves to a 5.65 / 5.66 list of its class's length; with
+  --stock, no resource names a receiver the stock card's do not (a donor of another chip can).
 - order: every LTE CA and NR-CA table is in band order (row_band_key) and every EN-DC table in res_endc.row_key
   order, so the modem's binary search finds each run.
 - EN-DC: every record matches exactly one route row on its signature.
@@ -72,8 +73,13 @@ def row_problems(comps):
     return out
 
 
-def audit(raw):
-    """{rule: set of findings} for a RES."""
+def receivers_of(raw):
+    card = E.Card(raw)
+    return set().union(*(E.resource_receivers(v) for v in card.r31 + card.r61))
+
+
+def audit(raw, have=None):
+    """{rule: set of findings} for a RES; [have]: the receivers the card as shipped names."""
     card = E.Card(raw)
     found = collections.defaultdict(set)
     for number, table in card.rows.items():
@@ -83,6 +89,8 @@ def audit(raw):
             found["order"].add(f"field {number} out of order")
         for row in table:
             comps = card.components(row)
+            if have is not None and any(E.resource_receivers(v) - have for c in comps for v in c["resources"]):
+                found["receivers"].add(f"field {number} {'+'.join(label(c) for c in comps)}: a receiver the stock card lacks")
             for problem in row_problems(comps):
                 found["receivers"].add(f"field {number} {'+'.join(label(c) for c in comps)}: {problem}")
     rrc_raw = E.field(protobuf_fields(raw), 7)[6]
@@ -118,7 +126,7 @@ def main():
     parser.add_argument("card", type=Path)
     parser.add_argument("--stock", type=Path)
     args = parser.parse_args()
-    found = audit(load_raw(args.card))
+    found = audit(load_raw(args.card), receivers_of(load_raw(args.stock)) if args.stock else None)
     stock = audit(load_raw(args.stock)) if args.stock else {}
     failures = 0
     for rule in ("order", "receivers", "endc", "nrca"):
