@@ -41,7 +41,7 @@ from pathlib import Path
 import rf_descriptor as rd
 from five_g_pack import is_pack, read_pack
 from res_endc import merge_endc_reports, DEFAULT_LTE_BANDS, DEFAULT_NR_BANDS, add_endc, endc_count, resource_receivers
-from res_nrca import add_nrca, merge_nrca_reports, nrca_count
+from res_nrca import add_nrca, merge_nrca_reports, nrca_count, power_classes
 from res_cht5cc import (
     components, encode_varint, lte_expression, protobuf_fields, read_card,
     read_varint, replace_fields, simple_lte,
@@ -1182,9 +1182,17 @@ def main():
     if args.nrca:
         nrca_bands = tuple(args.nrca_bands) if args.nrca_bands else None if every else tuple(DEFAULT_NR_BANDS)
         reports = []
-        for card_id, donor_raw in five_g_donors:
+        own_power_classes = None
+        for index, (card_id, donor_raw) in enumerate(five_g_donors):
+            # An --endc-nrca-donor card gives no record of a power class the phone's own cards never give: the ones
+            # the build holds when the first of them is reached.
+            held = None
+            if index >= len(donors):
+                if own_power_classes is None:
+                    own_power_classes = power_classes(new_raw)
+                held = own_power_classes
             try:
-                new_raw, report = add_nrca(new_raw, base_raw, donor_raw, card_cmn(base), nrca_bands, args.ul_ca)
+                new_raw, report = add_nrca(new_raw, base_raw, donor_raw, card_cmn(base), nrca_bands, args.ul_ca, held)
             except ValueError as error:
                 report = {"nrca_added": 0, "skipped": str(error)}
             reports.append((card_id, report))

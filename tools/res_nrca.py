@@ -122,6 +122,22 @@ def nrca_name(bgs):
     return "-".join(part(bg) for bg in sorted(bgs, key=lambda bg: (-bg_get(bg, "band"), -bg_get(bg, "dl_bw_class"))))
 
 
+def power_class(prop):
+    """The power class of an NR-CA record: the low three bits of byte 0 of its properties. 2 or 3 on every record of
+    the OnePlus 13's and 15's cards (2 where a TDD band carries the uplink). 6 is on the POCO F8 Ultra's alone: always
+    two uplink layers on n41 / n77 / n78, and no band with a TX of its own that meets it (num_tx_meeting_combo_pc 0),
+    which reads as power class 1.5, two transmitters added up."""
+    return prop[0] & 7
+
+
+def power_classes(raw):
+    """The power classes (power_class) the NR-CA records of a RES give; none for a card without an NR-CA table."""
+    if not has_nrca(raw):
+        return frozenset()
+    rrc = Rrc(field(protobuf_fields(raw), 7)[6], NRCA_RRC)
+    return frozenset(power_class(rrc.record(k)[1]) for k in range(len(rrc.refs)))
+
+
 def reference_property(new_bgs, records):
     """The base NR-CA record whose properties a new record takes its card-specific indexes from (bytes 4-9: env
     mode masks and the simultaneous RX/TX bitmap): the one most like it by bands, component count, UL bands and DL
@@ -166,11 +182,16 @@ def found_row(table, descriptors, mappings, bgs, pcell):
     return None
 
 
-def add_nrca(raw, stock_raw, donor_raw, cmn_raw, nr_bands=None, ul_ca=True):
+def add_nrca(raw, stock_raw, donor_raw, cmn_raw, nr_bands=None, ul_ca=True, own_power_classes=None):
     """The RES [raw] (the base card, possibly with LTE and EN-DC combos added) with the donor's NR-CA combos of
     [nr_bands] (None: every band) the base lacks; with [ul_ca] False, records with more than one UL band group are
-    left out. [stock_raw] is the base card as shipped. Returns (new raw, report). Raises ValueError (NO_NRCA /
-    NO_DONOR_NRCA) when either card has no NR-CA table."""
+    left out. [stock_raw] is the base card as shipped. With [own_power_classes], a donor record of a power class
+    (power_class) not among them is left out: res_twca_routes.py gives the ones the phone's own cards came to before a
+    card of another phone (--endc-nrca-donor). The routes of such a record are translated to the phone's paths; what
+    it says of transmit power is the other phone's amplifiers. 2026-12-18: a China OnePlus 15 (card 0305, one TX path
+    on n41) on China Mobile SA would not connect on n41, only on n28, with myron-5g.txt; the build held two records of
+    power class 6, n41A-n28A and n41C-n28A. Returns (new raw, report). Raises ValueError (NO_NRCA / NO_DONOR_NRCA)
+    when either card has no NR-CA table."""
     if not has_nrca(raw):
         raise ValueError(NO_NRCA)
     if not has_nrca(donor_raw):
@@ -212,6 +233,9 @@ def add_nrca(raw, stock_raw, donor_raw, cmn_raw, nr_bands=None, ul_ca=True):
         def drop(reason):
             dropped.append({"target": name, "donor_record_index": k, "expression": expression, "reason": reason})
 
+        if own_power_classes is not None and power_class(prop) not in own_power_classes:
+            drop(f"power class {power_class(prop)}, which none of the phone's own cards gives")
+            continue
         if any(bg_get(bg, "dl_bw_class") == 0 for bg in bgs):
             drop("a band group has no DL (SUL)")
             continue
