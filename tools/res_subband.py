@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Give a card the B28 / n28 sub-bands (28A / 28B) another card defines, in cmn and RES (docs/findings.md).
 
-  res_subband.py BASE_MBN DONOR_MBN --output-dir DIR [--res RES_DAT] [--keep-28a] [--b20-port]
+  res_subband.py BASE_MBN DONOR_MBN --output-dir DIR [--res RES_DAT] [--keep-28a] [--b20-port | --28a-port]
 
 The international cards (0550, 0850) split B28 and n28 in two; the China card 0542 does not. What the split is made
 of, all read off the donor:
@@ -36,12 +36,15 @@ For every base path of a split band (sub-band 4) a twin is added, numbered after
   u16[8] / u16[9] renumbered, and
   the band's 4.21 / 4.24 index lists renumbered.
 
-For a board without a 28B part, as the China OnePlus 13 (both change the cmn only, after the split):
+For a board without a 28B part, as the China OnePlus 13 (all change the cmn only, after the split):
 
 - --keep-28a: a carrier stays in sub-band 0 as long as it fits there. The stock 2.4 tables move it to sub-band 1 as
   soon as it fits in that one, which takes FET 9435 (778-783 MHz) off the 28A part that receives and transmits it;
 - --b20-port: an RX twin takes the settings of the B20 path on the same devices. B20's filter (791-821 MHz) passes most
-  of 9560 (783-803 MHz), where the port the donor names has nothing on it.
+  of 9560 (783-803 MHz), where the port the donor names has nothing on it;
+- --28a-port: instead, every twin with LTE B28 takes the settings of the path it is the twin of, so LTE's 28B receives
+  and transmits through 28A's own part, as the card does without the split. On the China OnePlus 13 that part received
+  9560 as well as B20's (2026-12-18); what of 9560's uplink (728-748 MHz) passes it is the part below 733 MHz.
 
 Nothing else in either file changes. The outputs are DATs in the MBN layout (`07 <meta> <size> <zlib>`), as
 res_twca_routes.py writes them; dat_to_efs.py turns them into the EFS layout. With --res the RES side is applied to
@@ -84,6 +87,7 @@ SAME_BOARD = 1 / 3
 # u16[14..15] bits 12-23 of an RX record
 NO_TX = 0xFFF
 B20 = (LTE, 19)
+B28 = (LTE, 27)
 # The narrowest carrier of each 2.4 field 5 value, kHz: 3, 3, 5, 10, 15, 20, 20 MHz give the stock switch points
 BANDWIDTH_KHZ = (3000, 3000, 5000, 10000, 15000, 20000, 20000)
 
@@ -610,18 +614,35 @@ def borrow_b20_port(cmn, twins):
     return report
 
 
-def adapt(raw, twins, keep_28a, b20_port):
+def take_28a_port(cmn, twins):
+    """Every twin with LTE B28 gets the chain of the path it is the twin of. Returns {twin: that path} changed."""
+    report = {}
+    for path, twin in sorted(twins.items()):
+        if not any((t, b) == B28 for t, b, _ in cmn.bands(twin)):
+            continue
+        entry, source = (cmn.e44[cmn.index[p]] for p in (twin, path))
+        if entry[2] != source[2]:
+            setv(entry, source[2])
+            report[twin] = path
+    if not report:
+        raise SystemExit("no LTE B28 twin differs from its sub-band 0 path; there is nothing to change")
+    return report
+
+
+def adapt(raw, twins, keep_28a, b20_port, port_28a=False):
     cmn = Cmn(raw)
     report = {}
     if keep_28a:
         report["switch_points"] = keep_lower_half(cmn)
     if b20_port:
         report["b20_port"] = borrow_b20_port(cmn, twins)
+    if port_28a:
+        report["28a_port"] = take_28a_port(cmn, twins)
     new = cmn.serialize()
     # Nothing but 2.4 and the chains named.
     old, out = Cmn(raw), Cmn(new)
     assert [(e[0], e[3]) for e in old.f2 if e[0] != 4] == [(e[0], e[3]) for e in out.f2 if e[0] != 4], "field 2 outside 2.4"
-    moved = set(report.get("b20_port", {}))
+    moved = set(report.get("b20_port", {})) | set(report.get("28a_port", {}))
     number = lambda c: [(e[0], e[3]) for e in c.inner if e[0] != 44]
     assert number(old) == number(out), "field 1 outside 1.44"
     assert {p for p in old.paths if old.e44[old.index[p]][2] != out.e44[out.index[p]][2]} == moved, "chains"
@@ -1004,7 +1025,10 @@ def main():
     parser.add_argument("--output-dir", required=True, type=Path)
     parser.add_argument("--res", type=Path, help="a res DAT to apply the RES side to instead of the base card's own")
     parser.add_argument("--keep-28a", action="store_true", help="a carrier that fits in 28A stays there")
-    parser.add_argument("--b20-port", action="store_true", help="28B receives through B20's port")
+    port = parser.add_mutually_exclusive_group()
+    port.add_argument("--b20-port", action="store_true", help="28B receives through B20's port")
+    port.add_argument("--28a-port", dest="port_28a", action="store_true",
+                      help="LTE's 28B receives and transmits through 28A's own part")
     args = parser.parse_args()
 
     base, donor = read_card(args.base), read_card(args.donor)
@@ -1019,8 +1043,8 @@ def main():
     check(base_cmn, new_cmn, base_res, new_res, donor_cmn, twins, set(split))
 
     adapted = {}
-    if args.keep_28a or args.b20_port:
-        new_cmn, adapted = adapt(new_cmn, twins, args.keep_28a, args.b20_port)
+    if args.keep_28a or args.b20_port or args.port_28a:
+        new_cmn, adapted = adapt(new_cmn, twins, args.keep_28a, args.b20_port, args.port_28a)
     shared = shared_paths(Cmn(base_cmn), Cmn(donor_cmn))
 
     cmn_item = next(item for item in base["items"] if item.get("path", "").endswith("_cmn.dat"))
@@ -1048,6 +1072,8 @@ def main():
         print(f"sub-band 0 of {first}- now ends at: " + ", ".join(f"[{w}] {a} -> {b}" for w, a, b in changes))
     for twin, path in adapted.get("b20_port", {}).items():
         print(f"twin {twin}: B20's chain (path {path})")
+    for twin, path in adapted.get("28a_port", {}).items():
+        print(f"twin {twin}: 28A's chain (path {path})")
     for r in res_report:
         print(f"RES {'LTE' if r['technology'] == LTE else 'NR'} band {r['band']}: "
               + (str(r.get("added_records")) if "added_records" in r else r["records"]))

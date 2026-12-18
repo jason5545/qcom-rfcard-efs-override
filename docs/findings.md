@@ -1048,9 +1048,39 @@ internal photos of the US CPH2655 in its FCC filing show 3AA569-C1, with the sam
 - 0542 uses one of the three, for B20 (switch 02, PA 08, LNA 03). 0543 adds 28B on 01 / 09 / 02, which is dead on this phone. That leaves
   two external ports unused on a China board, as many as the empty footprints.
 
-So the 28B duplexer is most likely not fitted on the China OnePlus 13, and with that 9560 has no uplink by any setting. The pads
+So the 28B duplexer is most likely not fitted on the China OnePlus 13, and with that 9560 has no uplink over its whole width by any setting (for the part 28A's filter passes, see below). The pads
 carry no names: which of the two is 28B is not known, and neither is whether the India board fills it (no photo without shields was
 found). Trying 0850's port (05) for the uplink is not worth it: no card of this board, 0540-0543, uses it.
+
+**9560 on 28A's own part (2026-12-18): it receives there too; the uplink depends on where the cell puts random access.** 28A's
+transmit filter (703-733 MHz) overlaps the lowest quarter of 9560's uplink (728-748 MHz, 100 resource blocks from 729 MHz). The cell
+of the 12-17 field test (PCI 342) has `prach-ConfigIndex` 3 and `prach-FreqOffset` 5 in SIB2: blocks 5-10, 729.90-730.98 MHz, inside
+28A. The 86 unanswered preambles of that test went out on the port 0543 names (PA 09), not on 28A's (PA 0a).
+
+- **The build.** On the phone's cmn (`b9efc571…`) path 218 was given path 73's chain (LNA 69.0 03 → 01, switch 51.0 02 → 06) and
+  path 220 path 77's (PA 67.0 09 → 0a): three bytes, cmn `2b696dc5…`. RES (`1496ce57…`) and the calibration as they were, slot 1's
+  `blacklist_freq_list` removed for the test. `res_subband.py --keep-28a --28a-port` writes the same cmn: every twin with LTE B28
+  takes the chain of the path it is the twin of. 221 (n28's transmit twin) is left on the donor's port.
+- **On the phone, at another place.** No crash, both SIMs in service. Slot 1 on LTE and B28 only camped on 9560, here PCI 429 at
+  about -116 dBm. Five connection requests, 189 preambles (0xB062), no response. That cell's SIB2 has `prach-ConfigIndex` 19 and
+  `prach-FreqOffset` 83: blocks 83-88, 743.94-745.02 MHz, outside 28A. (Also nRB-CQI 16, n1PUCCH-AN 72, pusch-HoppingOffset 6.) So
+  this run says nothing about 28A's part at 730 MHz; that needs PCI 342. FET's 9310 on paths 73 / 77 was answered at the first
+  preamble three times of three during the run.
+- **Random access is placed cell by cell.** So even where it works, 9560 as a PCell would work on some cells only, and the phone
+  cannot tell before it tries. The blacklist stays.
+- **Receiving, same place, 9560 as the cell camped on, 0xB193, one run each:**
+
+| Main antenna through | Rx0 (218) | Rx1 (219) | Samples |
+|---|---:|---:|---:|
+| 28A's part (switch 06, LNA 01) | -116.6 dBm | -115.8 dBm | 66 |
+| B20's port (switch 02, LNA 03) | -118.5 dBm | -116.4 dBm | 34 |
+
+  28A's receive filter passes 793 MHz no worse than B20's. (Yesterday's -132 dBm was the port 0543 names.) RFCard Studio 1.4.6
+  uses 28A's part on the China OnePlus 13 and leaves the China OnePlus 15 on B20's port, whose 28A part was not measured.
+- The phone was put back as it was (cmn `b9efc571…`, both blacklist files) and read back. Records:
+  `subband-candidate-20261216/9560-28a-tx-20261218/`.
+- Written from RFCard Studio 1.4.6 at 13:41 and read back: cmn `9dfb2e79…`, the bytes `--keep-28a --28a-port` writes and, decompressed,
+  the cmn of the test; RES `1496ce57…` as before; 9560 in both slots' blacklist files. Both SIMs in service afterwards.
 
 **The B28 limit outside the RF card.** Before that test the modem never tuned to 9560: its band scans of B28 covered
 756.8-789.3 MHz, 28A. `/nv/item_files/modem/lte/ML1/update_band_range` limits LTE bands: `<u32 count>` and three
