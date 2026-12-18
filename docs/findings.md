@@ -1134,6 +1134,12 @@ of the 12-17 field test (PCI 342) has `prach-ConfigIndex` 3 and `prach-FreqOffse
   through 28A's part. Not read: PCI 472's `prach-FreqOffset` (by the reasoning above it should fall inside 28A, below about
   block 20), and the cmn and blacklist files on the phone at the time (taken from the app's switch, not read back). PCI 429 (blocks 83-88) is still expected to
   fail, so the blacklist question above stands: the lock works where the cell's random access sits low, not everywhere.
+- **On the move with B28 locked, 19:31-20:12 the same evening (Telecom Watch's station records, `stations.csv`).** The
+  phone's serving cell changed 20 times among 12 TWM cells on 9560, 9 eNBs, from PCI 472 to home (PCI 342 / 343): 472, 408,
+  111, 82, 81, 51, 469, 343, 295, 139, 342, 74. Jason had Facebook playing the whole way, on foot from a department store
+  (PCI 472) to home, with no break: data, and with it the uplink, went through on every cell of the list (the records alone
+  list only the cell camped on). No cell's `prach-FreqOffset` was read. PCI 429 (eNB 244059), the
+  cell where 189 preambles went unanswered, was not among them.
 
 **The B28 limit outside the RF card.** Before that test the modem never tuned to 9560: its band scans of B28 covered
 756.8-789.3 MHz, 28A. `/nv/item_files/modem/lte/ML1/update_band_range` limits LTE bands: `<u32 count>` and three
