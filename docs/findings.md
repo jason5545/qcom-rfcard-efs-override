@@ -1125,6 +1125,15 @@ of the 12-17 field test (PCI 342) has `prach-ConfigIndex` 3 and `prach-FreqOffse
   `subband-candidate-20261216/9560-28a-tx-20261218/`.
 - Written from RFCard Studio 1.4.6 at 13:41 and read back: cmn `9dfb2e79…`, the bytes `--keep-28a --28a-port` writes and, decompressed,
   the cmn of the test; RES `1496ce57…` as before; 9560 in both slots' blacklist files. Both SIMs in service afterwards.
+- **9560 locked as the PCell works on PCI 472 (2026-12-18 evening, Jason's report).** The blacklist was lifted with RFCard
+  Studio's «Allow 28B as the main carrier» (1.4.6 on; `UpperB28.Channels(main = true)`: 9560 out of both slots'
+  `blacklist_freq_list`, modem restarted; switched off, the list is written back). With 9560 then locked the phone stays on it
+  with service, and RSRP and RSRQ look normal. Read over adb at the time: TWM in service for voice and data on LTE, EARFCN 9560,
+  band 28, 20 MHz, PCI 472, CI 28438740 (eNB 111088, cell 212), TAC 22730, no CA, TA 1; RSRP -67 / -73 dBm, RSRQ -9 / -10 dB,
+  RSSNR 22. Data in service on the PCell means random access was answered, so this is the first cell where 9560's uplink works
+  through 28A's part. Not read: PCI 472's `prach-FreqOffset` (by the reasoning above it should fall inside 28A, below about
+  block 20), and the cmn and blacklist files on the phone at the time (taken from the app's switch, not read back). PCI 429 (blocks 83-88) is still expected to
+  fail, so the blacklist question above stands: the lock works where the cell's random access sits low, not everywhere.
 
 **The B28 limit outside the RF card.** Before that test the modem never tuned to 9560: its band scans of B28 covered
 756.8-789.3 MHz, 28A. `/nv/item_files/modem/lte/ML1/update_band_range` limits LTE bands: `<u32 count>` and three
