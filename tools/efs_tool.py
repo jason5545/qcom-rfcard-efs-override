@@ -1,13 +1,19 @@
 #!/usr/bin/env python3
-"""EFS tool over QCSuper's TCP input.
-  efs_tool.py dump  <local_dir> [root ...]   recursive read-only dump + manifest.tsv
-  efs_tool.py get   <remote> <local>
-  efs_tool.py ls    <remote>
+"""Read-only EFS access over QCSuper's TCP or direct USB input.
+
+  efs_tool.py [--tcp HOST:PORT | --usb DEVICE] dump <local_dir> [root ...]
+  efs_tool.py [--tcp HOST:PORT | --usb DEVICE] get  <remote> <local>
+  efs_tool.py [--tcp HOST:PORT | --usb DEVICE] ls   <remote>
+
 Read-only: only HELLO/OPENDIR/READDIR/CLOSEDIR/OPEN(O_RDONLY)/READ/CLOSE/GET/STAT.
 """
-import sys, os, hashlib, threading, traceback
+import argparse
+import hashlib
+import os
+import traceback
 from struct import pack, unpack, calcsize
-from qcsuper.inputs.tcp_connector import TcpConnector
+
+import diag_connection
 from qcsuper.protocol.messages import DIAG_SUBSYS_CMD_F
 from qcsuper.protocol.subsystems import DIAG_SUBSYS_FS
 from qcsuper.protocol.efs2 import *
@@ -87,17 +93,19 @@ class Efs:
         return self.read_file(path)
 
 
-def run(fn, hello=True):
-    d = TcpConnector('127.0.0.1:2501')
+def run(fn, hello=True, diag_input=None):
+    d = diag_input or diag_connection.create()
     result = {}
 
     class M:
         def on_init(self):
             try:
                 e = Efs(d)
-                if hello: e.hello()
-                fn(e)
-            except Exception:
+                if hello:
+                    e.hello()
+                result["value"] = fn(e)
+            except BaseException as error:
+                result["error"] = error
                 traceback.print_exc()
             finally:
                 with d.shutdown_event:
@@ -108,9 +116,17 @@ def run(fn, hello=True):
         d.run()
     finally:
         d.dispose()
+    if "error" in result:
+        error = result["error"]
+        if isinstance(error, SystemExit):
+            raise RuntimeError(f"diag operation ended before completion (exit {error.code})") from error
+        raise error
+    if "value" not in result:
+        raise RuntimeError("diag input ended before the EFS operation ran")
+    return result["value"]
 
 
-def cmd_dump(local, roots):
+def cmd_dump(local, roots, diag_input=None):
     os.makedirs(local, exist_ok=True)
     man = open(os.path.join(local, 'manifest.tsv'), 'w')
     errs = open(os.path.join(local, 'errors.txt'), 'w')
@@ -153,27 +169,51 @@ def cmd_dump(local, roots):
     def go(e):
         for r in roots:
             walk(e, r)
-    run(go)
+    run(go, diag_input=diag_input)
     man.close(); errs.close()
     print('DONE', stats)
 
 
-if __name__ == '__main__':
-    c = sys.argv[1]
-    if c == 'dump':
-        cmd_dump(sys.argv[2], sys.argv[3:] or ['/'])
-    elif c == 'get':
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    diag_connection.add_arguments(parser)
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    dump = commands.add_parser("dump", help="recursive read-only dump + manifest.tsv")
+    dump.add_argument("local")
+    dump.add_argument("roots", nargs="*", default=["/"])
+
+    get = commands.add_parser("get", help="read one remote file")
+    get.add_argument("remote")
+    get.add_argument("local")
+
+    ls = commands.add_parser("ls", help="list a remote directory")
+    ls.add_argument("remote")
+
+    args = parser.parse_args()
+    diag_input = diag_connection.from_args(args)
+    if args.command == "dump":
+        cmd_dump(args.local, args.roots or ["/"], diag_input)
+    elif args.command == "get":
         def g(e):
             info, sz = None, 1024
-            parent, name = os.path.split(sys.argv[2])
-            for n, et, mode, size, mt in e.listdir(parent or '/'):
+            parent, name = os.path.split(args.remote)
+            for n, et, mode, size, mt in e.listdir(parent or "/"):
                 if n == name:
                     info, sz = mode, size
-            data = e.read_any(sys.argv[2], info or S_IFREG, sz)
-            open(sys.argv[3], 'wb').write(data); print(len(data), 'bytes')
-        run(g)
-    elif c == 'ls':
+            data = e.read_any(args.remote, info or S_IFREG, sz)
+            with open(args.local, "wb") as stream:
+                stream.write(data)
+            print(len(data), "bytes")
+
+        run(g, diag_input=diag_input)
+    elif args.command == "ls":
         def l(e):
-            for n, et, mode, size, mt in e.listdir(sys.argv[2]):
-                print('%o\t%d\t%s' % (mode, size, n))
-        run(l)
+            for n, et, mode, size, mt in e.listdir(args.remote):
+                print("%o\t%d\t%s" % (mode, size, n))
+
+        run(l, diag_input=diag_input)
+
+
+if __name__ == "__main__":
+    main()

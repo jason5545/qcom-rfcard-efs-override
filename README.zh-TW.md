@@ -18,7 +18,7 @@
 
 關鍵在格式：EFS 裡的檔案**不是** MBN 裡 DAT 的原樣。EFS 讀取端要的是 `07 <解壓後大小:u32> <zlib>`，MBN 裡的項目是 `07 <metadata:1> <解壓後大小:u32> <zlib>`。直接照搬，數據機會把大小讀錯、RF card 解析失敗，整個 RF 不初始化，兩張卡都沒服務。拿掉那一個 byte 就正常了。完整的 log 在 [docs/findings.md](docs/findings.md)（英文）。
 
-沒有電腦也行：[RFCard Studio](https://github.com/jason5545/rfcard-studio) 可以在有 root 的手機上做這件事，直接用手機自己的 RF card 產生檔案、寫進 EFS，再重新啟動數據機。
+沒有電腦也行：[RFCard Studio](https://github.com/jason5545/rfcard-studio) 可以在有 root 的手機上做這件事，直接用手機自己的 RF card 產生檔案、寫進 EFS，再重新啟動數據機。它也有[電腦版](https://github.com/jason5545/rfcard-studio/blob/main/README.zh-TW.md#電腦版macoswindowslinux)（macOS、Windows、Linux），有視窗介面，連線方式跟這裡的工具相同。
 
 ## 為什麼要做這個
 
@@ -54,10 +54,26 @@ Roosted 在 OnePlus 15 上也看到同樣的狀況：缺的組合多半不像是
 
 ## 需要的東西
 
-- 手機要有 root，而且能存取數據機的 diag。這裡用廠商內建的 `/vendor/bin/diag_socket_log` 把 diag 接到 TCP，再透過 `adb reverse` 連回電腦，不用改 USB 設定。
-- [QCSuper](https://github.com/P1sec/QCSuper)（GPL-3.0），裝在 Python venv。這裡的工具會 import 它。
+- 能存取數據機的 diag：有 root 時用廠商內建的 `/vendor/bin/diag_socket_log` 接到 TCP，再透過 `adb reverse` 連回電腦；或由韌體／模式直接提供 USB diag（例如 FTM）。TCP 路徑不用改 USB 設定。直接 USB 不需要 root，但無法做下面說明的數據機分割區備份。
+- [QCSuper](https://github.com/P1sec/QCSuper)（GPL-3.0），裝在 Python venv。這裡的工具會 import 它。直接 USB 使用 QCSuper 的 PyUSB／PySerial 輸入，電腦要裝好對應作業系統的 libusb 後端與驅動程式。
 - 從你自己韌體的 `modem.img` 取出 RF card MBN（`modem_pr/mcfg/configs/mcfg_ddr/rf/`）；myron 的卡片在 `modemfirmware.img`，資料夾相同。**這個 repo 不附任何韌體檔案。** `data/myron-5g.txt` 是用 `tools/five_g_pack.py` 從一支手機的卡片整理出來的 EN-DC／NR-CA 組合和路由清單。
 - 選用：用 [uecapabilityparser](https://github.com/HandyMenny/uecapabilityparser) 解 0xB0CD；用 `modem.img` 裡的 `qdsp6m.qdb` 解 F3／QSH 訊息。
+
+## 直接走 USB diag
+
+`efs_tool.py` 和 `efs_rw.py` 預設連 `relay.py` 的 TCP（`127.0.0.1:2501`）。手機自己開出 DIAG 介面時（例如工程測試模式，或 USB 設定含 `diag`），可以改走 USB，不用 root，也不用 `diag_socket_log`。連線參數放在子指令前面：
+
+```sh
+$PY tools/efs_tool.py --usb auto get /rfc/rffe_scan/rffe_scan.dat out/rffe_scan.dat
+$PY tools/efs_rw.py --usb auto stat /rfc/0542_0_res.dat
+$PY tools/efs_rw.py --usb auto put out/0542_0_res.dat /rfc/0542_0_res.dat
+```
+
+`--usb` 接受 `auto`，或 QCSuper 的 `vid:pid[:cfg:interface]`、`bus:address[:cfg:interface]`、`COMx`、`/dev/...`。`auto` 和數字格式用 PyUSB，電腦要有 libusb；Windows 可能需要 QCSuper 文件說明的驅動程式。`--tcp 主機:埠號` 可以指定別的 relay。
+
+TCP 預設用 adb／root 檢查快取有沒有寫進 flash。USB 預設輪詢 EFS 的 `SYNC_GET_STATUS`；數據機一直沒把 token 標成完成時，工具仍會比對讀回檔案的 SHA-256，但結果會標成 `FLASH SYNC UNCONFIRMED`。沒有 root 的 TCP 連線可以加 `--sync-confirm status`。
+
+2026/12/18 在 macOS 對 OnePlus 13（RF card 0542）試過：用 root 把 USB 切成 `diag,adb`，沒有重開機，`efs_tool.py --usb auto` 讀回 1,084 bytes 的掃描檔，`efs_rw.py --usb auto stat` 也成功；`put` 還沒有經 USB 跑過。這版 16.0.10.600 韌體執行 `adb reboot ftm` 後，螢幕顯示已進入 AT 電流測試，但開機模式的屬性仍是 normal，USB 沒有出現 DIAG 介面，所以沒有 root 時開不開得出這個介面，要看韌體。
 
 ## 找出自己的 RF card 卡號
 

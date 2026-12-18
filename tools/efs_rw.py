@@ -1,20 +1,25 @@
 #!/usr/bin/env python3
-"""Narrow EFS write tool for the RF card override, over QCSuper's TCP input (127.0.0.1:2501).
+"""Narrow EFS write tool for the RF card override, over TCP or direct USB diag.
 
-  efs_rw.py stat <remote>
-  efs_rw.py put  <local> <remote>     write, read back, compare SHA-256, then sync
-  efs_rw.py rm   <remote>             unlink, sync, confirm it is gone
-  efs_rw.py sync
+  efs_rw.py [--tcp HOST:PORT | --usb DEVICE] stat <remote>
+  efs_rw.py [--tcp HOST:PORT | --usb DEVICE] put  <local> <remote>
+  efs_rw.py [--tcp HOST:PORT | --usb DEVICE] rm   <remote>
+  efs_rw.py [--tcp HOST:PORT | --usb DEVICE] sync
 
-Only paths in ALLOWED can be written or removed; rfnv calibration items (PUT_ONLY) can only be overwritten. Packet layouts follow QCSuper's
+put writes, reads back, compares SHA-256, then syncs. rm unlinks, syncs and confirms
+that the path is gone. USB defaults to EFS sync-status polling; TCP defaults to the
+root adb flash-write check. --sync-confirm status also works for rootless TCP.
+
+Only paths in ALLOWED_RE can be written or removed; rfnv calibration items (PUT_ONLY_RE) can only be overwritten. Packet layouts follow QCSuper's
 efs_shell put/rm and reyzzxx/efira diag_efs.h (SYNC_NO_WAIT / SYNC_GET_STATUS).
 """
+import argparse
 import hashlib
 import subprocess
-import sys
 import time
-from struct import pack, unpack, calcsize
+from struct import pack, unpack, unpack_from, calcsize
 
+import diag_connection
 from efs_tool import Efs, run
 from qcsuper.protocol.efs2 import (EFS2_DIAG_CLOSE, EFS2_DIAG_OPEN, EFS2_DIAG_STAT,
                                    EFS2_DIAG_SYNC_GET_STATUS, EFS2_DIAG_SYNC_NO_WAIT,
@@ -77,27 +82,42 @@ def last_flash_write():
     return out
 
 
-def sync(e, timeout=15):
-    """SYNC_NO_WAIT, then confirm by a new rmt_storage flash write. On this modem
-    SYNC_GET_STATUS keeps answering 0 even after the flash write is done (2026-12-15)."""
-    before = last_flash_write()
+def sync(e, timeout=15, use_adb=True):
+    before = last_flash_write() if use_adb else None
     p = e.req(EFS2_DIAG_SYNC_NO_WAIT, pack("<H", 0) + b"/\0")
     if len(p) < 13:
         raise IOError(f"sync: short reply {p.hex()}")
     _, _, _, token, err = unpack("<BHHIi", p[:13])
     if err == 306:
         print("sync: nothing to sync (306)")
-        return
+        return True
     if err:
         raise IOError(f"sync errno {err}")
+
     t0 = time.time()
     while time.time() - t0 < timeout:
         time.sleep(1)
-        after = last_flash_write()
-        if after and after != before:
-            print(f"sync: token {token}, flash write seen: {after}")
-            return
-    raise IOError("sync: no rmt_storage flash write seen")
+        if use_adb:
+            after = last_flash_write()
+            if after and after != before:
+                print(f"sync: token {token}, flash write seen: {after}")
+                return True
+        else:
+            p = e.req(EFS2_DIAG_SYNC_GET_STATUS, pack("<HI", 0, token) + b"/\0")
+            if len(p) < 10:
+                raise IOError(f"sync status: short reply {p.hex()}")
+            done = p[5]
+            err = unpack_from("<i", p, 6)[0]
+            if err:
+                raise IOError(f"sync status errno {err}")
+            if done:
+                print(f"sync: token {token}, modem reports completion")
+                return True
+
+    if use_adb:
+        raise IOError("sync: no rmt_storage flash write seen")
+    print(f"sync: token {token}, completion was not confirmed within {timeout} seconds")
+    return False
 
 
 def sha(data):
@@ -105,51 +125,69 @@ def sha(data):
 
 
 def main():
-    cmd = sys.argv[1]
-    # Checked before connecting: a SystemExit inside the diag callback is swallowed (efs_tool.run).
-    if cmd == "put":
-        check(sys.argv[3], put=True)
-    elif cmd == "rm":
-        check(sys.argv[2])
+    parser = argparse.ArgumentParser(description=__doc__)
+    diag_connection.add_arguments(parser)
+    parser.add_argument(
+        "--sync-confirm",
+        choices=("adb", "status"),
+        help="override the transport's default flash-sync confirmation method",
+    )
+    commands = parser.add_subparsers(dest="command", required=True)
+    stat_parser = commands.add_parser("stat")
+    stat_parser.add_argument("remote")
+    put_parser = commands.add_parser("put")
+    put_parser.add_argument("local")
+    put_parser.add_argument("remote")
+    rm_parser = commands.add_parser("rm")
+    rm_parser.add_argument("remote")
+    commands.add_parser("sync")
+    args = parser.parse_args()
+
+    if args.command == "put":
+        check(args.remote, put=True)
+    elif args.command == "rm":
+        check(args.remote)
+
+    use_adb = args.sync_confirm == "adb" or (
+        args.sync_confirm is None and args.usb is None
+    )
+    diag_input = diag_connection.from_args(args)
 
     def go(e):
-        if cmd == "stat":
-            err, mode, size = stat(e, sys.argv[2])
-            print(f"{sys.argv[2]}: errno={err} mode={mode:o} size={size}")
-        elif cmd == "sync":
-            sync(e)
-        elif cmd == "put":
-            local, remote = sys.argv[2], sys.argv[3]
-            check(remote, put=True)
-            data = open(local, "rb").read()
-            write_file(e, remote, data)
-            back = e.read_file(remote)
+        if args.command == "stat":
+            err, mode, size = stat(e, args.remote)
+            print(f"{args.remote}: errno={err} mode={mode:o} size={size}")
+        elif args.command == "sync":
+            sync(e, use_adb=use_adb)
+        elif args.command == "put":
+            check(args.remote, put=True)
+            with open(args.local, "rb") as stream:
+                data = stream.read()
+            write_file(e, args.remote, data)
+            back = e.read_file(args.remote)
             print(f"wrote {len(data)} bytes, read back {len(back)}")
             print(f"local  sha256 {sha(data)}")
             print(f"remote sha256 {sha(back)}")
             if back != data:
                 raise IOError("READBACK MISMATCH")
-            sync(e)
-            err, mode, size = stat(e, remote)
+            persisted = sync(e, use_adb=use_adb)
+            err, mode, size = stat(e, args.remote)
             print(f"stat after sync: errno={err} mode={mode:o} size={size}")
-            print("PUT OK")
-        elif cmd == "rm":
-            remote = sys.argv[2]
-            check(remote)
-            err = unlink(e, remote)
+            print("PUT OK" if persisted else "PUT READBACK OK; FLASH SYNC UNCONFIRMED")
+        elif args.command == "rm":
+            check(args.remote)
+            err = unlink(e, args.remote)
             print(f"unlink errno={err}")
             if err and err != ENOENT:
                 raise IOError("unlink failed")
-            sync(e)
-            err, _, _ = stat(e, remote)
+            persisted = sync(e, use_adb=use_adb)
+            err, _, _ = stat(e, args.remote)
             print(f"stat after rm: errno={err}")
             if err != ENOENT:
                 raise IOError("file still present")
-            print("RM OK")
-        else:
-            raise SystemExit(__doc__)
+            print("RM OK" if persisted else "RM VERIFIED; FLASH SYNC UNCONFIRMED")
 
-    run(go)
+    run(go, diag_input=diag_input)
 
 
 if __name__ == "__main__":

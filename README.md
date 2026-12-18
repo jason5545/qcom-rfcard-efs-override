@@ -19,7 +19,7 @@ With a modified res, the advertised LTE combo list (log 0xB0CD) went from **132 
 
 The catch, and the reason earlier attempts failed: the files are **not** the DATs exactly as stored in the MBN. The EFS loader expects `07 <raw_size:u32> <zlib>`, while the MBN items are `07 <meta:1> <raw_size:u32> <zlib>`. Copy the MBN DATs as they are and the modem misreads the size, fails to parse the RF card, and comes up with no RF at all (no service). Drop that one byte and it works. See [docs/findings.md](docs/findings.md) for the logs that show this.
 
-No computer? [RFCard Studio](https://github.com/jason5545/rfcard-studio) does this on a rooted phone. It builds the files from the phone's own RF cards, writes them to EFS and restarts the modem.
+No computer? [RFCard Studio](https://github.com/jason5545/rfcard-studio) does this on a rooted phone. It builds the files from the phone's own RF cards, writes them to EFS and restarts the modem. It has a [desktop app](https://github.com/jason5545/rfcard-studio#desktop-app-macos-windows-linux) too (macOS, Windows, Linux): a window over the same ways to the modem as the tools here.
 
 ## Why this exists
 
@@ -55,10 +55,26 @@ When his tools come out, they will very likely be more complete. Please compare.
 
 ## Requirements
 
-- Root on the phone and access to the modem diag channel. These tools use the vendor's `/vendor/bin/diag_socket_log`, which connects diag to a TCP port, through `adb reverse`, so USB settings never change.
-- [QCSuper](https://github.com/P1sec/QCSuper) (GPL-3.0) in a Python venv. The tools import it.
+- Access to the modem diag channel, either as root through the vendor's `/vendor/bin/diag_socket_log` and `adb reverse`, or directly over USB from a firmware/mode that exposes diag (such as FTM). The TCP route leaves USB settings unchanged. The direct USB route needs no root, but cannot make the modem-partition backups described below.
+- [QCSuper](https://github.com/P1sec/QCSuper) (GPL-3.0) in a Python venv. The tools import it. Direct USB uses its PyUSB/PySerial inputs; install the libusb backend and driver required for your OS.
 - The RF card MBNs from your own firmware's `modem.img` (`modem_pr/mcfg/configs/mcfg_ddr/rf/`); on myron they are in `modemfirmware.img`, same folder. **No firmware files are included in this repo.** `data/myron-5g.txt` is a list of EN-DC / NR-CA combos and their routes, taken from one phone's cards by `tools/five_g_pack.py`.
 - Optional: [uecapabilityparser](https://github.com/HandyMenny/uecapabilityparser) to decode 0xB0CD, and `qdsp6m.qdb` from your `modem.img` to decode F3/QSH messages.
+
+## Straight over USB diag
+
+`efs_tool.py` and `efs_rw.py` connect to `relay.py`'s TCP port (`127.0.0.1:2501`) unless told otherwise. Where the phone shows its DIAG interface by itself (factory test mode, or a USB setting that includes `diag`), they can go over USB instead, with no root and no `diag_socket_log`. The option comes before the command:
+
+```sh
+$PY tools/efs_tool.py --usb auto get /rfc/rffe_scan/rffe_scan.dat out/rffe_scan.dat
+$PY tools/efs_rw.py --usb auto stat /rfc/0542_0_res.dat
+$PY tools/efs_rw.py --usb auto put out/0542_0_res.dat /rfc/0542_0_res.dat
+```
+
+`--usb` takes `auto`, or QCSuper's `vid:pid[:cfg:interface]`, `bus:address[:cfg:interface]`, `COMx` and `/dev/...`. `auto` and the numeric forms use PyUSB, which needs libusb; Windows may need the driver QCSuper's documentation names. `--tcp HOST:PORT` names another relay.
+
+Over TCP the flash write is confirmed through adb and root, as before. Over USB the tools poll EFS's `SYNC_GET_STATUS`; when the modem never marks the token done they still compare the SHA-256 of what they read back, and say `FLASH SYNC UNCONFIRMED`. A TCP connection without root can pass `--sync-confirm status`.
+
+Tried on macOS with a OnePlus 13 (RF card 0542), 2026-12-18: with USB switched to `diag,adb` as root and no restart, `efs_tool.py --usb auto` read the 1,084-byte scan and `efs_rw.py --usb auto stat` worked; `put` has not run over USB yet. On this firmware (16.0.10.600) `adb reboot ftm` brought up a screen saying the AT current test had been entered, yet the boot mode still read normal and USB showed no DIAG interface, so whether a phone without root can show the interface depends on its firmware.
 
 ## Find your RF card number
 
@@ -126,9 +142,10 @@ grep -E 'RF/(RF_CARD|RFC_INITIALIZATION)' cap.txt
 
 | Tool | Purpose |
 |---|---|
+| `diag_connection.py` | Shared TCP / direct USB QCSuper input, including filtering unrelated asynchronous packets out of request responses |
 | `relay.py` | TCP relay between `diag_socket_log` (via adb reverse) and QCSuper clients |
-| `efs_tool.py` | Read-only EFS: `ls`, `get`, recursive `dump` |
-| `efs_rw.py` | Write, read back and compare, sync, or remove, limited to `/rfc/XXXX_0_{res,cmn}.dat` |
+| `efs_tool.py` | Read-only EFS over TCP or USB: `ls`, `get`, recursive `dump` |
+| `efs_rw.py` | Write over TCP or USB, read back and compare, sync, or remove, limited to `/rfc/XXXX_0_{res,cmn}.dat` |
 | `mss_restart.sh` | Restart only the modem remoteproc (stops until offline, starts once) |
 | `logcap.py`, `capture_b0cd.sh`, `dlf_b0cd.py` | Record log 0xB0CD / 0xB826 and turn it into hexdumps for uecapabilityparser |
 | `f3cap.py`, `f3decode.py` | Record F3 + QSH trace (optionally across a modem restart) and decode them with `qdsp6m.qdb` |
