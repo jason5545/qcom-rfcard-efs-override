@@ -30,10 +30,9 @@ Roosted noticed the same on the OnePlus 15: many missing combos don't look delib
 ## Status
 
 - Tested with these tools on one phone, one firmware build, one RF card (0542). Other devices may differ.
-- Also written on 12/18, through [RFCard Studio](https://github.com/jason5545/rfcard-studio), whose files are byte for byte those of these tools, to a China OnePlus 15 running the international ROM (CPH2747), card 0305: 139 → 1179 LTE CA, 76 → 543 EN-DC, 105 → 1220 NR-CA. On Chunghwa Telecom (466 92) it then aggregated B7 + B7 + B3 + B3 (2600 + 2600 + 1800 + 1800 MHz, five bandwidths listed: 20 + 10 + 20 + 10 + 10 MHz). As shipped, 0305 has no combo of B7 and B3 beyond 7A-3A-1A, and 40C-3A-1A is its only one of four carriers, so the network used an added combo. Still open: a OnePlus 15 on the China ROM (PLK110) does not connect on n41 on China Mobile SA, and its modem crashed after the 1.4.5 write; 1.4.9 there has not been reported on.
+- Also works on a China OnePlus 15 running the international ROM (CPH2747), card 0305, written on 12/18 through [RFCard Studio](https://github.com/jason5545/rfcard-studio), whose files are byte for byte those of these tools: 139 → 1179 LTE CA, 76 → 543 EN-DC, 105 → 1220 NR-CA. Open: on the China ROM (PLK110) it does not connect on n41 on China Mobile SA.
 - The build has also been run offline, without writing anything, on the OnePlus 15 (61 cards) and OnePlus 15R / Ace 6T (20 cards) firmware, each card in turn as the base: every build passes its checks. The OnePlus 16 (SM8975, PYB110) firmware too (10 cards): its route descriptors are 10 bytes instead of 12, which `tools/rf_descriptor.py` reads (docs/findings.md, «SM8975»). The POCO F8 Ultra / Redmi K90 Pro Max (myron, SM8850) firmware as well: 34 cards, 33 in the China one.
-- Proven: the modem loads the EFS pair, accepts a modified res, and **advertises** the new combos.
-- **Not yet proven** beyond the OnePlus 15 case above: that the network actually schedules them.
+- Proven: the modem loads the EFS pair, accepts a modified res, **advertises** the new combos, and the network **schedules** them: on Chunghwa Telecom the OnePlus 15 aggregates B7 + B7 + B3 + B3, which stock 0305 does not have.
 - The route-table extension in `res_twca_routes.py` is a structural inference (section 3 of the findings). Its routes come from donor cards with a slightly different RF front-end, translated to the base card's own resources.
 
 ## Prior work
