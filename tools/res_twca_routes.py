@@ -423,21 +423,41 @@ def lte_resources(raw):
     return values
 
 
+RX_SLOTS = range(2, 10, 2)
+TX_SLOTS = range(10, 14, 2)
+PATH_SLOTS = range(2, 14, 2)
+
+
+def slot_used(values, k):
+    """Whether the slot at k names a path: 255, 255 names none."""
+    return values[k] != 255 or values[k + 1] != 255
+
+
+def slot_path(values, k):
+    """The sig_path of the slot at k: two bytes, low first. As res_endc.py's."""
+    return values[k] | (values[k + 1] << 8)
+
+
+def set_slot_path(values, k, path):
+    values[k] = path & 0xFF
+    values[k + 1] = path >> 8
+
+
 def resource_paths(values):
-    return [value for value in values[2:14:2] if value != 255]
+    return [slot_path(values, k) for k in PATH_SLOTS if slot_used(values, k)]
 
 
 
 def resource_shape(values):
     """(RX paths, TX paths)."""
-    return sum(v != 255 for v in values[2:10:2]), sum(v != 255 for v in values[10:14:2])
+    return sum(slot_used(values, k) for k in RX_SLOTS), sum(slot_used(values, k) for k in TX_SLOTS)
 
 
 def descriptor_band(descriptor):
     return rd.band(descriptor)
 
 
-def lna_ports(cmn_raw):
+def lna_ports(cmn_raw, kind=13):
     """sig_path -> the receiver LNA inputs it uses, from the card's cmn.
 
     cmn field 1 holds the sig_path list (field 31: count, then one entry per path with the path number in field 1)
@@ -460,10 +480,17 @@ def lna_ports(cmn_raw):
             if element[0] != 2:
                 continue
             values = {item[0]: item[6] for item in protobuf_fields(element[6]) if item[1] == 0}
-            if values.get(1, 0) == 13:
+            if values.get(1, 0) == kind:
                 found.add((values.get(2, 0), values.get(3, 0)))
         ports[path] = frozenset(found)
     return ports
+
+
+def tracker_ports(cmn_raw):
+    """sig_path -> the envelope tracker outputs (device, port) on a transmit path's chain, type 2: one per transmit
+    device (res_endc.py EndcTranslator.trackers). Two bands that transmit in one row go through two of them, unless
+    the base card's own rows pair those paths."""
+    return lna_ports(cmn_raw, kind=2)
 
 
 def card_cmn(card):
@@ -517,9 +544,12 @@ class ResourceTranslator:
     """
 
     def __init__(self, base_descriptors, base_mappings, base_rows, base_resources,
-                 donor_descriptors, donor_mappings, donor_rows, donor_resources, base_lna_ports):
+                 donor_descriptors, donor_mappings, donor_rows, donor_resources, base_lna_ports, base_trackers=None):
         self.base_resources = base_resources
         self.lna = base_lna_ports
+        self.trackers = base_trackers or {}
+        # TX path sets of two bands on one tracker output (tracker_ports) in a base row.
+        self.shared_tx = set()
         self.donor_descriptors = donor_descriptors
         self.donor_mappings = donor_mappings
         self.donor_resources = donor_resources
@@ -534,11 +564,11 @@ class ResourceTranslator:
                     bv = base_resources[b]
                     if dv[:2] != bv[:2] or dv[16:] != bv[16:]:
                         continue
-                    if any((bv[k] == 255) != (dv[k] == 255) for k in range(2, 14, 2)):
+                    if any(slot_used(bv, k) != slot_used(dv, k) for k in PATH_SLOTS):
                         continue
-                    for k in range(2, 14, 2):
-                        if bv[k] != 255:
-                            self.votes[(band, dv[k])][bv[k]] += 1
+                    for k in PATH_SLOTS:
+                        if slot_used(bv, k):
+                            self.votes[(band, slot_path(dv, k))][slot_path(bv, k)] += 1
         self.candidates = collections.defaultdict(list)
         for b in sorted(base_bands):
             for band in sorted(base_bands[b]):
@@ -561,33 +591,34 @@ class ResourceTranslator:
                     v1, v2 = tuple(base_resources[a[1]]), tuple(base_resources[b[1]])
                     if resource_receivers(v1) & resource_receivers(v2):
                         self.shared_receivers.update({(v1, v2), (v2, v1)})
-        # The value that follows a sig_path in the base card's own resources (always 0 on 0542; the donors use 1 and 2).
-        counts = collections.defaultdict(collections.Counter)
-        for values in base_resources:
-            for k in range(2, 14, 2):
-                if values[k] != 255:
-                    counts[values[k]][values[k + 1]] += 1
-        self.associated = {path: top_path(counter) for path, counter in counts.items()}
+                    t1, t2 = self.tx_set(v1), self.tx_set(v2)
+                    if self.outputs(t1) & self.outputs(t2):
+                        self.shared_tx.update({(t1, t2), (t2, t1)})
         self.cache = {}
+
+    def tx_set(self, values):
+        return frozenset(slot_path(values, k) for k in TX_SLOTS if slot_used(values, k))
+
+    def outputs(self, tx):
+        return set().union(*(self.trackers.get(p, ()) for p in tx))
 
     def options(self, band, dv):
         """(score, vote mismatches, resource) per candidate: an int index into the base 5.31, or a values tuple."""
-        slots = [k for k in range(2, 14, 2) if dv[k] != 255]
+        slots = [k for k in PATH_SLOTS if slot_used(dv, k)]
         for k in slots:
-            if (band, dv[k]) not in self.votes:
-                return None, f"B{band} sig_path {dv[k]} has no base counterpart"
-        tops = {k: top_path(self.votes[(band, dv[k])]) for k in slots}
+            if (band, slot_path(dv, k)) not in self.votes:
+                return None, f"B{band} sig_path {slot_path(dv, k)} has no base counterpart"
+        tops = {k: top_path(self.votes[(band, slot_path(dv, k))]) for k in slots}
         result = []
         for b in self.candidates.get((band,) + resource_shape(dv), []):
             bv = self.base_resources[b]
-            mismatches = sum(bv[k] not in self.votes[(band, dv[k])] for k in slots)
-            score = sum(bv[k] == tops[k] for k in slots) + 2 * (bv[:2] == dv[:2]) + (bv[16:] == dv[16:])
+            mismatches = sum(slot_path(bv, k) not in self.votes[(band, slot_path(dv, k))] for k in slots)
+            score = sum(slot_path(bv, k) == tops[k] for k in slots) + 2 * (bv[:2] == dv[:2]) + (bv[16:] == dv[16:])
             result.append((score, mismatches, b))
         if not any(mismatches == 0 for _, mismatches, _ in result):
             values = list(dv)
             for k in slots:
-                values[k] = tops[k]
-                values[k + 1] = self.associated.get(tops[k], dv[k + 1])
+                set_slot_path(values, k, tops[k])
             result.append((-1, 0, tuple(values)))
         return result, None
 
@@ -615,6 +646,8 @@ class ResourceTranslator:
         inputs = [[set().union(*(self.lna.get(p, ()) for p in ps)) for ps in level] for level in paths]
         values = [[self.values(c[2]) for c in opts] for opts in options]
         receivers = [[resource_receivers(v) for v in level] for level in values]
+        tx = [[self.tx_set(v) for v in level] for level in values]
+        outputs = [[self.outputs(t) for t in level] for level in tx]
         max_score = [0] * (n + 1)
         for d in range(n - 1, -1, -1):
             max_score[d] = max_score[d + 1] + max((c[0] for c in options[d]), default=0)
@@ -642,7 +675,9 @@ class ResourceTranslator:
                         continue
                     if paths[i][left] & paths[depth][k] or inputs[i][left] & inputs[depth][k] or (
                             receivers[i][left] & receivers[depth][k]
-                            and (values[i][left], values[depth][k]) not in self.shared_receivers):
+                            and (values[i][left], values[depth][k]) not in self.shared_receivers) or (
+                            outputs[i][left] & outputs[depth][k]
+                            and (tx[i][left], tx[depth][k]) not in self.shared_tx):
                         clash = True
                         break
                     count = sum(frozenset((p, q)) not in self.stock_pairs for p in ordered[i][left] for q in ordered[depth][k])
@@ -911,6 +946,7 @@ def main():
     _, base_rows = route_fields(base_raw)
     base_resources = lte_resources(base_raw)
     base_lna = lna_ports(card_cmn(base))
+    base_trackers = tracker_ports(card_cmn(base))
     qam = ul_qam_indexes(base["records"])
     # Descriptors are copied from the donor as they are, so they must be in the base card's layout (rf_descriptor).
     for card_id, donor_raw in five_g_donors:
@@ -932,7 +968,7 @@ def main():
     for card_id, donor_raw in donors:
         planned, donor_matches, donor_dropped = plan_donor(
             card_id, donor_raw, targets, args.ul_ca, args.lower_mimo, base_set, taken, qam,
-            lambda *tables: ResourceTranslator(base_descriptors, base_mappings, base_rows, base_resources, *tables, base_lna),
+            lambda *tables: ResourceTranslator(base_descriptors, base_mappings, base_rows, base_resources, *tables, base_lna, base_trackers),
             tx_variants=every)
         all_matches += donor_matches
         matches += planned

@@ -140,7 +140,8 @@ def packed_varints(data):
 
 
 def resource_values(entry):
-    """The 18 values of a field 5.31 / 5.61 entry: v[2,4,6,8] RX and v[10,12] TX sig_paths (255 = unused)."""
+    """The 18 values of a field 5.31 / 5.61 entry: the pairs at v[2,4,6,8] are the RX and those at v[10,12] the TX
+    sig_paths, low byte then high byte (slot_path); 255, 255 is an unused slot."""
     values = packed_varints(field(protobuf_fields(field(protobuf_fields(entry), 1)[6]), 1)[6])
     if len(values) != 18:
         raise ValueError(f"resource entry has {len(values)} values instead of 18")
@@ -153,12 +154,36 @@ def encode_resource(values):
     return b"\x0a" + encode_varint(len(inner)) + inner
 
 
+RX_SLOTS = range(2, 10, 2)
+TX_SLOTS = range(10, 14, 2)
+PATH_SLOTS = range(2, 14, 2)
+
+
+def slot_used(values, k):
+    """Whether the slot at k names a path: 255, 255 names none."""
+    return values[k] != 255 or values[k + 1] != 255
+
+
+def slot_path(values, k):
+    """The sig_path of the slot at k: two bytes, low first. Until 2026-12-18 only the low byte was taken for the
+    path, and the high one for a value that goes with it. That reads the OnePlus 13's 0542 right, whose 201 paths end
+    at 220, and no card with more: the OnePlus 15's 0305 has 418 paths up to 970, n41 transmits on 316 (60, 1) and B8
+    receives on 60 (60, 0), and a translated n41 resource came out with B8's receive path for its TX. The checks
+    against the cmn looked up the low byte too, another path or none."""
+    return values[k] | (values[k + 1] << 8)
+
+
+def set_slot_path(values, k, path):
+    values[k] = path & 0xFF
+    values[k + 1] = path >> 8
+
+
 def resource_paths(values):
-    return [v for v in values[2:14:2] if v != 255]
+    return [slot_path(values, k) for k in PATH_SLOTS if slot_used(values, k)]
 
 
 def rx_paths(values):
-    return [v for v in values[2:10:2] if v != 255]
+    return [slot_path(values, k) for k in RX_SLOTS if slot_used(values, k)]
 
 
 def resource_receivers(values):
@@ -186,7 +211,7 @@ def resource_receivers(values):
 
 
 def tx_paths(values):
-    return [v for v in values[10:14:2] if v != 255]
+    return [slot_path(values, k) for k in TX_SLOTS if slot_used(values, k)]
 
 
 def tx_count(values):
@@ -197,7 +222,7 @@ REASSIGN_LIMIT = 200_000
 
 
 def resource_shape(values):
-    return sum(v != 255 for v in values[2:10:2]), sum(v != 255 for v in values[10:14:2])
+    return sum(slot_used(values, k) for k in RX_SLOTS), sum(slot_used(values, k) for k in TX_SLOTS)
 
 
 def insert_after(data, existing_number, new_number, payload):
@@ -499,15 +524,9 @@ class EndcTranslator:
                         for bv, dv in zip(b["resources"], d["resources"]):
                             if bv[:2] != dv[:2] or bv[16:] != dv[16:]:
                                 continue
-                            for k in range(2, 14, 2):
-                                if bv[k] != 255 and dv[k] != 255:
-                                    self.votes[(b["band"], dv[k])][bv[k]] += weight
-        counts = collections.defaultdict(collections.Counter)
-        for values in stock.r31 + stock.r61:
-            for k in range(2, 14, 2):
-                if values[k] != 255:
-                    counts[values[k]][values[k + 1]] += 1
-        self.associated = {path: top_path(counter) for path, counter in counts.items()}
+                            for k in PATH_SLOTS:
+                                if slot_used(bv, k) and slot_used(dv, k):
+                                    self.votes[(b["band"], slot_path(dv, k))][slot_path(bv, k)] += weight
         self.pairs = set()
         self.mixed_switches = set()
         # Resource pairs that hold a PLL together on two bands of one base row (resource_receivers); empty on every
@@ -543,7 +562,7 @@ class EndcTranslator:
                         own[(c["tech"], c["band"], len(rx_paths(values)), tx_count(values))].add(values)
                     for values in c["resources"]:
                         self.rx_sets[(c["tech"], c["band"])].add(frozenset(rx_paths(values)))
-                        self.tx_sets[(c["tech"], c["band"])].add(frozenset(v for v in values[10:14:2] if v != 255))
+                        self.tx_sets[(c["tech"], c["band"])].add(frozenset(tx_paths(values)))
                     if c["tech"] == LTE_TECH:
                         for values in c["resources"]:
                             index = stock.r31.index(values)
@@ -556,7 +575,7 @@ class EndcTranslator:
                             self.pairs.update(frozenset((p, q)) for p in resource_paths(va) for q in resource_paths(vc))
                             if resource_receivers(va) & resource_receivers(vc):
                                 self.shared_receivers.update({(tuple(va), tuple(vc)), (tuple(vc), tuple(va))})
-                            if a["ul"] and c["ul"] and self.trackers(va) & self.trackers(vc):
+                            if self.trackers(va) & self.trackers(vc):
                                 ta, tc = frozenset(tx_paths(va)), frozenset(tx_paths(vc))
                                 self.shared_tx.update({(ta, tc), (tc, ta)})
                             sa = self.switches(rx_paths(va))
@@ -585,21 +604,19 @@ class EndcTranslator:
     def translate_values(self, comp, values):
         """One donor resource with the base card's sig_paths, or (None, reason)."""
         values = list(values)
-        for k in range(2, 14, 2):
-            if values[k] == 255:
+        for k in PATH_SLOTS:
+            if not slot_used(values, k):
                 continue
-            votes = self.votes.get((comp["band"], values[k]))
+            votes = self.votes.get((comp["band"], slot_path(values, k)))
             if not votes:
-                return None, f"{tag(comp)} sig_path {values[k]} has no base counterpart"
-            path = top_path(votes)
-            values[k] = path
-            values[k + 1] = self.associated.get(path, values[k + 1])
+                return None, f"{tag(comp)} sig_path {slot_path(values, k)} has no base counterpart"
+            set_slot_path(values, k, top_path(votes))
         layers = rd.rx_layers(comp["descriptor"])
         if len(rx_paths(values)) != layers:
             return None, f"{tag(comp)} resource has {len(rx_paths(values))} receive paths for {layers} layers"
         if frozenset(rx_paths(values)) not in self.rx_sets[(comp["tech"], comp["band"])]:
             return None, f"{tag(comp)} receive paths {rx_paths(values)} are not a set the base card uses"
-        tx = frozenset(v for v in values[10:14:2] if v != 255)
+        tx = frozenset(tx_paths(values))
         if tx and tx not in self.tx_sets[(comp["tech"], comp["band"])]:
             return None, f"{tag(comp)} transmit paths {sorted(tx)} are not a set the base card uses"
         return tuple(values), None
@@ -623,7 +640,7 @@ class EndcTranslator:
             return f"{label} repeat a sig_path"
         if resource_receivers(va) & resource_receivers(vc) and (tuple(va), tuple(vc)) not in self.shared_receivers:
             return f"{label} hold one receiver"
-        if a["ul"] and c["ul"] and self.trackers(va) & self.trackers(vc) and (
+        if self.trackers(va) & self.trackers(vc) and (
                 frozenset(tx_paths(va)), frozenset(tx_paths(vc))) not in self.shared_tx:
             return f"{label} transmit on one device"
         ra, rc = rx_paths(va), rx_paths(vc)

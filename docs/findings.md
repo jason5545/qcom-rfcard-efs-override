@@ -138,10 +138,10 @@ Fields 5.31 and 5.61 have the same nesting: an outer field 1 message, whose fiel
 
 ```
 v[0], v[1]       small enum/mask values, exact meaning open
-v[2], v[4]       RX0, RX1 sig_path
-v[6], v[8]       RX2, RX3 sig_path (255 = unused)
-v[10], v[12]     TX0, TX1 sig_path (255 = unused)
-v[3,5,7,9,11,13] path-associated values (0/1/2 seen), exact meaning open
+v[2], v[4]       RX0, RX1 sig_path, low byte
+v[6], v[8]       RX2, RX3 sig_path, low byte
+v[10], v[12]     TX0, TX1 sig_path, low byte
+v[3,5,7,9,11,13] the high byte of the sig_path before it; 255, 255 is an unused slot (see "A sig_path is two bytes")
 v[14], v[15]     always 255
 v[16], v[17]     mode/tail values; v[17] is only 30 or 31, exact meaning open
 ```
@@ -160,6 +160,50 @@ For example, stock 0542's B3 4RX resource and the NR n78 resource at the same nu
 ```
 
 The binary search described above searches the route rows. After a mapping matches, `sr_rsrc_idx` directly indexes the resource table; there is no second binary search within 5.31 or 5.61. Appending resources and updating 5.32 therefore does not introduce a sort-order constraint. All 43 stock cards have zero band-order inversions over 17,208 route rows.
+
+### A sig_path is two bytes
+
+Found on 2026-12-18. A resource's slots are pairs, the path's low byte and then its high byte. 0542's 201 paths end
+at 220, so on it the second value is always 0, and it was taken for a value that goes with the path. It is not: read
+as `low + 256 * high`, every one of 0305's 2,663 used slots (OnePlus 15, China, 418 paths up to 970, 352 of them above
+255) is a path of its cmn; the low byte alone is one for 1,965. 26 of the OnePlus 13 firmware's 43 cards have paths
+above 255 too, 61 of the OnePlus 15's 64, 13 of the 15R's 20 and all of the 16's. A slot of `255, 0` is path 255, not
+an empty one.
+
+What that did. The translators voted "donor path → base path" by the low byte and then wrote the high byte most often
+seen with that low byte anywhere on the base card. On 0305 n41 transmits on 316 (`60, 1`) and B8 receives on 60
+(`60, 0`), which is seen more often: a translated n41 resource came out with B8's receive path for its TX. n79's first
+receive path 490 (`234, 1`) came out as 234, B3's transmit path. The merged build of 0305 held 1,093 such slots
+without `myron-5g.txt` and 1,140 with it; of the NR-CA records of n28 / n41 / n79 alone, 61 and 90 look-ups ended on
+such a row. The cmn checks (LNA inputs, switch states, tracker outputs) looked up the low byte as well, another path
+or none, so they saw nothing. A China OnePlus 15 on China Mobile SA would not connect on n41 with the pack, and its
+modem crashed five times after the write; without the pack it did neither, with the same defect in the build.
+
+0305's own transmit side, for the record: n41 has three path groups (294 / 298 / 302 / 306 with TX 316; 295 / 299 /
+303 / 307 with TX 316 or 319; 918 / 875 / 922 / 881 with TX 882). 316 and 882 run through PA 112.0 and tracker output
+111.0, 319 through PA 112.1 and 111.1. n79 transmits on 496 (111.0), n28 on 106 (111.1). Its rows put n41 on 316
+next to n28 and on 319 next to n79: two uplinks, two outputs, every time. So the card has two n41 transmit paths on
+two transmit devices; "one n41 TX path", said of it on 12/18 for the power class rule, was wrong.
+
+`slot_path` / `slot_used` (`res_endc.py`, `res_twca_routes.py`) and `slotPath` in RFCard Studio now read both bytes
+everywhere, and the vote table is keyed by the whole donor path. Results: 0305 merged 1097 → 1439 LTE CA before the
+next rule, 510 → 588 EN-DC, 1060 → 1561 NR-CA; no slot of another band's path is left, and RFCard Studio's check
+(`receiverClashes`) fails a build that has one.
+
+**Two bands that transmit, by the TX path and not by the descriptor.** The tracker rule of 12/17 asked whether both
+components carry direction code 2. In an NR-CA or LTE CA row with two uplinks only the first does; the other has code
+0, an uplink bandwidth and a TX path. The rule now holds for any two bands whose resources have TX paths, and the LTE
+translator has it too (`tracker_ports`). With the pack, 0305's n41 + n79 + n28 row had n41 on 882 and n79 on 496,
+both output 111.0; it now takes 319. On 0542 the build that ran until 12/18 had 62 LTE rows with two bands on one
+output, ten of them B1 + B3 + B8 with B3 on 45 and B8 on 66, both output 1 (rfm device 13): the bands of the four
+`trm_rf_alloc.cpp:1696 ... 0x0 0x0 0x85` crashes of 12/17 that had no explanation. Not confirmed on air. 0542 merged:
+783 → 761 LTE CA; with the pack 2025 → 1998 NR-CA, 25 of those 27 from the path fix (a donor path above 255 had been
+given the mapping of another path with its low byte) and 2 from this rule. 0305 merged: 1439 → 1307 LTE CA, 1561 →
+1500 NR-CA, with the pack 631 EN-DC and 1690 NR-CA.
+
+Checked: OnePlus 13 (43 cards, 1,892 builds), OnePlus 15 (61 cards, 3,782 builds), 15R (20 cards, 420 builds) and 16
+(10 cards, 100 builds), no failures; the Python builds of the samples match RFCard Studio's byte for byte. Nothing of
+it has been on a OnePlus 15.
 
 ### Picking the base card's resources for a donor row
 
