@@ -1401,3 +1401,12 @@ The public [denysvitali/ca-combos-editor](https://github.com/denysvitali/ca-comb
 The first 84 records are unchanged. The public parser reads both files correctly and reports the two added combinations at the end (`DL: 7A2-3A4-1A4 / UL: 7A-3A`, `DL: 28A2-3A4 / UL: 28A-3A`). `go test ./...` passes for ca-combos-editor. A mocked DIAG EFS2 endpoint loaded all 1,646 real EFS files, accepted the 408-byte item, read back the same hash, synced, and removed it with `stat` returning ENOENT; every pre-existing file stayed unchanged. Artifacts are in `out/op12-nv28874-sim/`.
 
 This reopens the no-mount route: if this modem build turns NV 28874 into the internal table, capability can change without modifying or re-signing the legacy card. The missing proof is the initialization link, not the file format: trace `rflte_nv_populate_ca_bw_class_combo_nv` and `get_rrc_ca_table` on a phone, check that the internal pointer becomes nonzero, and compare 0xB0CD. The other EFS resource-table path (`rfc_populate_mc_pll_sel_lut_from_efs_dat`) is still a separate question.
+
+
+### What the relocation and MCFG checks establish
+
+The GOT entries are `R_HEX_GLOB_DAT` relocations, so they resolve to the **addresses** of the internal and external table symbols, not to whether those structures contain data. Stock therefore uses the internal table too; the external table is only the fallback if the internal symbol is absent. The card's own code reads these pointers only in `get_rrc_ca_table`, which is also the function at vtable slot `0x8c`. No writer to the internal table exists in the card's code, so the external framework must initialize it on every boot.
+
+All 444 `mcfg_hw` / `mcfg_sw` profiles in both the CN and Global firmware were also checked for a type-1 NV item with ID 28874 (`0x70ca`). None contains it. The stock internal table therefore starts from the card/framework data, not from an MCFG-supplied copy of NV 28874. This makes the NV file an optional override candidate, not a required source or a switch that selects the internal table for the first time.
+
+The practical result is a new, unsigned test path with a precise remaining question. The modified NV item is valid, the public parser accepts it, and the mocked EFS2 write/readback/rollback works. What still has to be shown on a OnePlus 12 is that this firmware's initialization feeds NV 28874 into that internal table and that 0xB0CD changes accordingly. The card's digital signature is not needed for this path, and no mount is involved.
