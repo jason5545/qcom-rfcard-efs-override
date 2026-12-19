@@ -1374,18 +1374,19 @@ The next code paths to check are `rfc_cmw_radio.cpp` and `rf_endc_band_combos_al
 
 ### A new unsigned candidate: NV 28874 and the internal CA table (2026-12-19, later)
 
-The 513 dynamic symbols and relocations give a more precise answer than the strings-only analysis. Its `get_rrc_ca_table` is at `0x1dba4` and has two sources, selected at runtime:
+The 513 dynamic symbols and relocations give a more precise answer than the strings-only analysis. Its `get_rrc_ca_table(this, a, b)` is at `0x1dba4`. It returns one of two tables, and the caller chooses which with its second argument:
 
 ```text
-internal = *(0x5f054)        // GOT relocation to 0x5f2e0
-if internal != 0:
-    return internal
-return *(0x5f058)            // GOT relocation to 0x3894c
+if a != 0: return NULL
+if b == 0: return *(0x5f058)   // GOT, relocated to 0x3894c
+else:      return *(0x5f054)   // GOT, relocated to 0x5f2e0
 ```
 
-The first relocation points to `rfc_hwid513...final_rfm_band_bw_class_internal_combo_info_table_sub_cap_high`, a 16-byte structure in BSS at `0x5f2e0`. The second points to the stock `final_rfm_band_bw_class_combo_info_table_sub_cap_high` at `0x3894c`. These GOT relocations resolve to the symbols' addresses, not to their contents. Therefore the getter selects the internal table whenever that symbol exists; the external table is only the unresolved-symbol fallback. All 34 legacy cards in the PJD110 firmware have the same 16-byte internal-table symbol. Its contents are zero in the file, so the external framework must initialize the table during every stock boot for the card's own 84 combinations to work. NV presence is not the switch between two tables.
+`0x3894c` is `rfc_hwid513...final_rfm_band_bw_class_combo_info_table_sub_cap_high`, 16 bytes of initialized data: four pointers, to the LTE, NR, LTE + NR and NR + NR combo tables (see «NR, EN-DC and SA» below). `0x5f2e0` is `...final_rfm_band_bw_class_internal_combo_info_table_sub_cap_high`, 16 bytes of BSS, zero in the file. All 34 legacy cards in the PJD110 firmware have both symbols. The card's own code reads the two GOT entries only in this getter and never writes the internal table.
 
-NV item 28874 (`RFNV_LTE_CA_BW_CLASS_COMBO_I`) is one candidate for supplying or replacing that runtime table, but the stock initialization path must also exist without NV. The PJD110 QDB still contains `rflte_nv_populate_ca_bw_class_combo_nv`, including its decompression, allocation and «New structure is updated» messages, and `rflte_nv_parse_band_combos.c`. The real EFS dump has no `/nv/item_files/rfnv/00028874`. The earlier note about its query interface being disabled remains a separate behavior to trace; parser presence alone does not prove that this build feeds the card's internal table.
+**Correction (2026-12-19, evening).** Two earlier readings of this getter in this section were wrong. It does not test whether the internal table is non-empty, and it does not prefer the internal table at stock boot. `p0 = cmp.eq(r2,#0)` is evaluated on the incoming argument, in the packet before `r2` is reused for the GOT load. The stock card's 84 LTE combinations therefore come straight from the initialized table at `0x3894c`, with nothing filled in at boot, and the internal table is a second, empty list that a caller asks for by flag. Nothing found so far writes it, so there is no evidence that NV 28874 or any other file feeds it.
+
+NV item 28874 (`RFNV_LTE_CA_BW_CLASS_COMBO_I`) is a separate candidate. The PJD110 QDB still contains `rflte_nv_populate_ca_bw_class_combo_nv`, including its decompression, allocation and «New structure is updated» messages, and `rflte_nv_parse_band_combos.c`. The real EFS dump has no `/nv/item_files/rfnv/00028874`. Its ID (`0x70ca`) sits in a table of NV IDs in `modem.b27` (file offset `0x3e3c08`, after the `rflte_mc_meas.c` strings), which fits the item being read when present; the reader was not traced. The old query function `rflte_mc_get_lte_ca_band_combo_support` only logs that it is deprecated, and `rf_get_lte_ca_combo_pointer` logs two separate failures, `rfc_get_rrc_ca_table returned NULL` and `rf_lte_band_bw_class_combo_ptr is NULL`. Which data the second pointer holds, the card's table or the parsed NV, has not been traced. Parser presence alone does not prove that this build advertises what the NV item lists.
 
 The public [denysvitali/ca-combos-editor](https://github.com/denysvitali/ca-combos-editor) and its [format document](https://github.com/denysvitali/ca-combos-editor/blob/master/docs/FORMAT.md) provide an independent 201/202 parser and writer. For an offline test, 513's 84 records were converted into DL 201 / UL 202 entries (six 4-byte slots per 26-byte entry). The DL MIMO mapping used was `2→2, 3→4, 6→2, 8→4, 15→8`, inferred from the route descriptors. UL QAM indexes are not represented in this NV format. Two records already built for the small signed-card experiment were added: `7A-3A-1A` and `28A-3A`.
 
@@ -1400,13 +1401,35 @@ The public [denysvitali/ca-combos-editor](https://github.com/denysvitali/ca-comb
 
 The first 84 records are unchanged. The public parser reads both files correctly and reports the two added combinations at the end (`DL: 7A2-3A4-1A4 / UL: 7A-3A`, `DL: 28A2-3A4 / UL: 28A-3A`). `go test ./...` passes for ca-combos-editor. A mocked DIAG EFS2 endpoint loaded all 1,646 real EFS files, accepted the 408-byte item, read back the same hash, synced, and removed it with `stat` returning ENOENT; every pre-existing file stayed unchanged. Artifacts are in `out/op12-nv28874-sim/`.
 
-This reopens the no-mount route: if this modem build turns NV 28874 into the internal table, capability can change without modifying or re-signing the legacy card. The missing proof is the initialization link, not the file format: trace `rflte_nv_populate_ca_bw_class_combo_nv` and `get_rrc_ca_table` on a phone, check that the internal pointer becomes nonzero, and compare 0xB0CD. The other EFS resource-table path (`rfc_populate_mc_pll_sel_lut_from_efs_dat`) is still a separate question.
+This keeps a no-mount route open for LTE only: if this modem build advertises from the parsed NV 28874, capability can change without modifying or re-signing the legacy card. The missing proof is the consumer, not the file format: write the item on a phone and compare 0xB0CD, or trace what `rf_lte_band_bw_class_combo_ptr` points to. The other EFS resource-table path (`rfc_populate_mc_pll_sel_lut_from_efs_dat`) is still a separate question.
 
 
 ### What the relocation and MCFG checks establish
 
-The GOT entries are `R_HEX_GLOB_DAT` relocations, so they resolve to the **addresses** of the internal and external table symbols, not to whether those structures contain data. Stock therefore uses the internal table too; the external table is only the fallback if the internal symbol is absent. The card's own code reads these pointers only in `get_rrc_ca_table`, which is also the function at vtable slot `0x8c`. No writer to the internal table exists in the card's code, so the external framework must initialize it on every boot.
+The GOT entries are `R_HEX_GLOB_DAT` relocations, so they resolve to the addresses of the two table symbols. That says where each table is, not which one a caller gets: the getter's second argument decides that (see the correction above).
 
-All 444 `mcfg_hw` / `mcfg_sw` profiles in both the CN and Global firmware were also checked for a type-1 NV item with ID 28874 (`0x70ca`). None contains it. The stock internal table therefore starts from the card/framework data, not from an MCFG-supplied copy of NV 28874. This makes the NV file an optional override candidate, not a required source or a switch that selects the internal table for the first time.
+All 444 `mcfg_hw` / `mcfg_sw` profiles in both the CN and Global firmware were also checked for a type-1 NV item with ID 28874 (`0x70ca`). None contains it, and the real EFS has no `/nv/item_files/rfnv/00028874`. A stock OnePlus 12 therefore runs without this item, and its LTE combinations are the card's.
 
-The practical result is a new, unsigned test path with a precise remaining question. The modified NV item is valid, the public parser accepts it, and the mocked EFS2 write/readback/rollback works. What still has to be shown on a OnePlus 12 is that this firmware's initialization feeds NV 28874 into that internal table and that 0xB0CD changes accordingly. The card's digital signature is not needed for this path, and no mount is involved.
+The practical result is an unsigned test path for LTE with one open question. The modified NV item is valid, the public parser accepts it, and the mocked EFS2 write/readback/rollback works. What still has to be shown on a OnePlus 12 is that 0xB0CD changes when the item is present. No signature and no mount are involved.
+
+
+### NR, EN-DC and SA (2026-12-19, evening)
+
+NV 28874 is an LTE item. It cannot carry EN-DC or NR-CA, and nothing like it was found for NR: `rf_nr5g_nv.c` has 87 messages in the QDB and none is about combinations.
+
+The four pointers of the card's final table are one table per technology. On 513:
+
+| Table | Symbol suffix | Records | Record |
+|---|---|---:|---|
+| LTE CA | `lte_combos_info_table` | 84 | 50 bytes, band and class in the record |
+| NR (SA single carrier and NR-CA) | `nr5g_combos_info_table` | 37 | 40 bytes, uint16 indexes ended by `0xffff` |
+| EN-DC | `lte_nr5g_combos_info_table` | 40 | 40 bytes, same layout |
+| NR + NR | `nr5g_nr5g_combos_info_table` | 0 | (its array is the BSS address `0x5f2e0`) |
+
+Of 513's 37 NR records, 15 have one component and 22 have two; there is no three-carrier NR-CA. Of its 40 EN-DC records, 36 have two components and 4 have three. The Global 516 has 1,470 NR records (30 / 273 / 698 / 469 with one to four components) and 973 EN-DC records. `tools/legacy_lte_ca.py` reads and writes the LTE table only. The index-based NR and EN-DC records have no reader or writer here.
+
+The modem takes the NR and EN-DC tables from the card through `rfm_get_ca_combo_pointer_v2` (`rf_endc_band_combos_algorithms.cpp`: «CA Combo table not supported for tech LTE. Use rf_get_lte_ca_combo_pointer for LTE table», «CA Combo table is not populated for tech %d»). So NR-CA, EN-DC and the NR bands usable in SA are all in the signed card, behind the same signature check as the LTE table.
+
+NR RRC does read combination strings from EFS. `nr5g_rrc_capabilities_efs.c` names three sources, `cap_prune`, `cap_band_combo` (the string `cap_band_combo_v2` is in `modem.b27`) and the policy-manager string, and `nr5g_rrc_capabilities.c` logs «MRDC / NRCA / NRDC Band combos read from RF» beside «... read from efs cap_prune». The messages around them read as a filter against the RF table, not as a second source: «RRCCAP: No RF supported band combo indices found for configured band combo» and «Envelope cap check failed! Ignore EFS combo:%d». The real EFS has none of these string files. This reading is from message strings only; the functions were not traced.
+
+For SA this means: single-carrier SA on the bands the card lists works as shipped, and SA NR-CA is limited to the card's 22 two-band records. No unsigned route to more NR or EN-DC combinations has been found on this platform.
