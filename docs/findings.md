@@ -1433,3 +1433,23 @@ The modem takes the NR and EN-DC tables from the card through `rfm_get_ca_combo_
 NR RRC does read combination strings from EFS. `nr5g_rrc_capabilities_efs.c` names three sources, `cap_prune`, `cap_band_combo` (the string `cap_band_combo_v2` is in `modem.b27`) and the policy-manager string, and `nr5g_rrc_capabilities.c` logs «MRDC / NRCA / NRDC Band combos read from RF» beside «... read from efs cap_prune». The messages around them read as a filter against the RF table, not as a second source: «RRCCAP: No RF supported band combo indices found for configured band combo» and «Envelope cap check failed! Ignore EFS combo:%d». The real EFS has none of these string files. This reading is from message strings only; the functions were not traced.
 
 For SA this means: single-carrier SA on the bands the card lists works as shipped, and SA NR-CA is limited to the card's 22 two-band records. No unsigned route to more NR or EN-DC combinations has been found on this platform.
+
+
+### NR RRC EFS strings: source separation and an additive candidate (2026-12-19, later)
+
+`cap_prune` and `cap_band_combo_v2` must not be treated as the same mechanism. `cap_prune` is an allowlist: [MT-TECH's worked example](https://mt-tech.fi/en/modify-cap_prune-to-change-5g-en_dc-sa-ca-combinations-on-qualcomm-5g-devices/) says explicitly that it reduces the hardware-defined list and cannot add to it. `nr5g_rrc_capabilities_efs.c` accepts three string sources, `cap_prune`, `cap_band_combo` and the policy-manager string, so the existence of `cap_band_combo_v2` does not by itself prove additive behavior either.
+
+The additive side has two concrete leads. The firmware contains `nr5g_rrc_cap_efs_get_add_band_combo`, and the LTE capability code logs `First external band combo %d being added, ant cfg present %d`. Thus the Qualcomm capability architecture has an external-combo path, not only pruning. The same logs also show RF validation (`The combo being added is not supported by RF due to failed to match band map mask` and `RRCCAP: No RF supported band combo indices found for configured band combo`). Any added combination still has to pass RF validation; the messages do not establish that arbitrary combinations work.
+
+`modem.b31` is CLADE-compressed Hexagon code. It was decompressed successfully (60 MiB) and disassembled, so the NR RRC code is available for this analysis. The EFS path strings go through NV / policy-manager indirection, not direct path xrefs. The exact point where `cap_band_combo_v2` reaches UE capability is still being traced; additive behavior is not claimed as proven.
+
+For a meaningful offline test, the card's own tables were decoded. On 513, `n77` and `n78` are individually present but the NR-CA pair `n77+n78` is absent. `n25` is present in the EN-DC table, while `B7+B7+B3+B3+n25` is absent. Those are combinations of existing material, not requests for an unlisted band. The files built were:
+
+| Path | Text | SHA-256 |
+|---|---|---|
+| `/nv/item_files/modem/nr5g/RRC/cap_prune` | `n77AA-n78A;b7AA-b3AA-n25A;` | `c3adb022b57dc1600f24d81372e16573bcc3cf42332b275d35b373c78d18c686` |
+| `/nv/item_files/modem/nr5g/RRC/cap_band_combo_v2` | `b7AA-b3AA-n25A;b1A[4]A[1]-n25A[4:100]A[1:100];` | `b4036ecd02c3fd35cc7a3fdd92bf24843b51303f36d2d7c2b8bdb8be1902ddb1` |
+
+The second entry includes a band/MIMO/BW example in the same syntax already used by the stock NR MDB. Each file is 26 / 46 bytes. A mocked DIAG EFS2 endpoint loaded the 1,646 real EFS files, accepted both strings in one write each, returned identical hashes, completed sync, and deleted them with ENOENT on stat, leaving every original file unchanged. Artifacts are in `out/op12-nr-efs-sim/`.
+
+This is enough to justify an on-phone test of `cap_band_combo_v2`, without a mount or card re-signature. It is not enough to declare that SA or EN-DC must expand: the remaining proof is the consumer, either by tracing the parsed EFS list into UE capability or by writing the small sample and comparing 0xB826 and the RRC capability response.
