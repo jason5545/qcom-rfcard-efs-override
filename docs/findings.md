@@ -1321,3 +1321,52 @@ EN-DC records match a route row of their own card, the rates the 12-byte OnePlus
 
 The generator runs unchanged on top of these fields; a donor in the other layout is refused. Nothing has been written
 to an SM8975 phone.
+
+
+## OnePlus 12 / SM8650: legacy cards, DLFS and the remaining EFS question (2026-12-19)
+
+This is a different card format and loading path from the SM8750/SM8850 work above. The inputs were the public PJD110 17.0.0.100(CN01) and CPH2581 17.0.0.100(EX01) OTAs (both `MPSS.DE.5.0-02708-LANAI_GEN_PACK-1`), and a real OnePlus 12 EFS dump supplied separately (1,646 files, card 513, `aa545_cn_dvt`, modem 02491). The firmware and the phone that supplied the EFS dump therefore run different modem builds. No OnePlus 12 was written during this research.
+
+### What the firmware and the real EFS contain
+
+- There is no `modem_pr/mcfg/configs/mcfg_ddr/rf/rf_config_*.mbn`. The legacy cards are files such as `modem_pr/so/513_0_0.mbn`; the modem also has old-style `mcfg_hw.mbn` and `mcfg_sw.mbn` containing individual NV items and EFS files.
+- The real `/rfc/` has only `rffe_scan`, no override. Card 513 has 84 LTE CA records. Card 511 has the same 84 apart from the uplink QAM index. A rough byte search over 34 cards for the 15 distinct manufacturer/product pairs in the phone's RFFE scan left only 511, 512 and 513 containing all 15. The overseas 1,215-combo cards each lacked four. This is evidence against simply renaming an overseas card, not a full electrical compatibility proof.
+- The public CN and Global packages have byte-identical `/mdb/lte/plmn2cacombos_lte.mdb` (45,780 bytes, SHA-256 `82fc46e02fe5bc48ac9b47413e039cfe623130cade611866e9fd4e832a2735f6`) and `/mdb/nr/plmn2cacombos_nr.mdb` (1,322 bytes, SHA-256 `4c91201bb4f2762ed1855ebaee5d16ba8ed0ce5c05a61b476f7a2b5050ecca43`).
+
+### The MDB experiment, and why it is not the RF-card override
+
+The LTE MDB was parsed and rebuilt offline. It contains an index stream and 66 zlib-compressed CA-list streams, with 246 PLMN index entries. PLMN 466-97 / 466-99 / 466-89 share stream 3 (216 entries); 466-01 / 466-06 / 466-88 share stream 5 (273); 466-11 / 466-92 share stream 6 (234). All 67 stock streams also recompress byte-exactly with zlib level 6.
+
+A simulation took `41C-3A-1AA-mAll`, already present in the 466-01 list, and appended it to the 466-97 list: 216 → 217 entries, 45,780 → 45,783 bytes, SHA-256 `0b29b550484b9598b84978583ab8b45125b187d7070e2c93e635e273fb7ffbd4`. Every other stream stayed unchanged. A mocked DIAG EFS2 endpoint accepted it in 90 writes, returned the same hash on readback, completed sync, and accepted the stock file back with its original hash. The modified file and machine-readable report are in `out/op12-mdb-sim/`.
+
+That experiment does **not** establish a usable way to add modem capability:
+
+- The real EFS copy of this MDB is 45,781 bytes, one byte longer than the copy shipped in both OTAs. The simulated replacement therefore does not match the live file's container and must not be flashed as-is.
+- This MDB is a per-PLMN list, not the base card's complete capability table. The stock 466-01 list already includes `7A-3A-1A` and `28A-3A`, although card 513 has neither. Adding an entry to a PLMN list cannot create a combination the selected card does not advertise.
+- The NR MDB in this firmware has only Japanese (440-xx) PLMN overrides, no Taiwan-specific entry to edit.
+
+### Rebuilt legacy cards and the DLFS loader
+
+`tools/legacy_lte_ca.py` can read and rebuild the legacy 50-byte LTE records, add resource descriptors the base card can express, extend the ELF, and rebuild its MBN v7 SHA-384 segment. Two scratch builds used base 513 and donor 516, with the donor's uplink QAM indexes changed to 513's values:
+
+| Build | LTE CA | Bytes | SHA-256 |
+|---|---:|---:|---|
+| small | 84 → 93 | 405,368 | `486d15dfdc71c9b733f105bbdb356dd06ed01df4377cb6e9d43a528e2c4cafd9` |
+| all missing | 84 → 501 | 425,792 | `312b6958131d681d970e503ba4363362241dc891564f8c8534e473fbbebdcd6d` |
+
+Both rebuilt files parse and pass their internal hash checks. A mocked EFS2 write of the 501-record file took 832 chunks and read back byte-exactly, with the other 1,646 real-EFS files unchanged. The mock wrote `/dlfs/513_0_0.mbn`; later loader analysis showed that this is not an EFS location the card loader reads, so this was only a transport test.
+
+Read-only disassembly of the card-loading functions in the public PJD110 02708 modem gave these results:
+
+- Card files are opened through RFS (files supplied by Android), not EFS. `/dlfs/` is a virtual prefix used by the dynamic loader, not an EFS override directory.
+- The loader does read `/nvm/msf/dmm/dlfs_ext_cust_param` from EFS at initialization. Its content is a path string of up to 180 bytes, which replaces the default read-only card directory; `/readwrite/` is accepted. This provides a directory redirection mechanism without bind mounting, but it does not bypass card authentication.
+- The loader checks the segment hashes and authenticates the card through `dlfs_auth_img`. On a device whose hardware secure-boot state is enabled, a modified card with the preserved OPLUS signature is rejected. Recomputing SHA-384 does not regenerate that signature. `/nv/item_files/msf/dlfs_img_verify_err_fatal` controls whether an authentication error is fatal; it is not a verification bypass and should not be created as an experiment.
+- Consequently, bind mounting a modified card reaches the same authentication check. This conclusion is from the loader code, not an on-phone authentication attempt, and it does not answer whether a separate EFS resource table can alter advertised combinations.
+
+An unlocked Android bootloader is not evidence that this hardware authentication is disabled. On Jason's OnePlus 13, `/proc/bootconfig` reported `verifiedbootstate = orange` and `device_state = unlocked`, while `/proc/oplus_secure_common/secureType` and `oplusboot.secure_type` were 3. Public OnePlus kernel code defines 0 as off, 1 as on, 2 as stage 1 and 3 as stage 2; the driver derives this value from the hardware security registers. The OnePlus 12's value was not read. The `getprop` values `green` / `locked` on that rooted OnePlus 13 were hidden by a module and were not used as evidence.
+
+### The remaining open path
+
+`/rfc/radio_resources_selection_table_hw0513_fs0000` is a real EFS resource-table entry on this platform. The message strings found so far suggest that it describes radio-resource selection, while the advertised combination list comes from the card itself. That distinction has only been established from strings, not from the functions that consume the table. NV item 28874 still has a parser, but its query interface is marked disabled.
+
+The next code paths to check are `rfc_cmw_radio.cpp` and `rf_endc_band_combos_algorithms.cpp`: whether a table read from EFS can affect the combination list used for UE capability advertisement, or only the resources used after the network selects a combination. Until those consumers are traced, the SM8650 EFS route is not closed by the DLFS result alone.
