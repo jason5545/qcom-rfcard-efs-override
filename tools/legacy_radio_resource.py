@@ -25,7 +25,8 @@ What is established and what is not:
 - A route is more than distinct path numbers. `LegacyCardRoutes.problems()`
   checks what the stock cards never do (34 cards, 53,785 routes): two bands on
   one receiver, RX PLL or device, a path on a device its `path_info` does not
-  list, a path of another band; and `unbacked_pairs()` lists pairs of bands
+  list, a path of another band, more DL layers than the row has RX paths, UL
+  layers without a TX path; and `unbacked_pairs()` lists pairs of bands
   whose signal paths no stock route of the card uses together.
 - Not established: the upper bits of the row's last word (three bits that differ
   between otherwise equal stock rows), which this file cannot carry. Nothing
@@ -367,6 +368,12 @@ class LegacyCardRoutes:
                     out["problems"].append(f"tx path {sig_path} is not a path of this band")
                 else:
                     out["tx_devices"] |= entry["devices"]
+        dl_layers, ul_layers = descriptor[2] >> 3 & 0xF, descriptor[3] & 3
+        rx_per_radio = len(out["rx"]) // max(1, len(self.row_indices(pair)))
+        if dl_layers > rx_per_radio:
+            out["problems"].append(f"band group has {dl_layers} DL layers, the row has {rx_per_radio} RX paths")
+        if ul_layers and not out["tx"]:
+            out["problems"].append("band group has UL layers, the row has no TX path")
         return out
 
     def problems(self, parts):

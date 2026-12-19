@@ -1640,7 +1640,7 @@ The chosen one consists of three stock rows: B7 and B3 exactly as in the stock L
 
 So the skipped bytes do not matter to this parser, the stored form is understood, and the table answers the request the declared string leads to. Two things follow for the declaration: the string must not ask for more layers than the route has (hence `b3A[2]`), and the search is order-sensitive. The table follows the card's own order (LTE PCell, LTE secondary, NR); whether the modem builds its request in that order for an EFS entry was not run.
 
-The NR RRC string parser (`0xc63e19e8`, source 1, mode 0) was started the same way on the 77-string file. It reads the string (2,275 bytes), sets up its lists and logs «Start processing … combo from EFS/PM str», then asks for the duplex mode of the first band through a routine in the second compressed text segment (segment 32, not decompressed here) that reads band tables filled at boot. It was not taken further: stubbing that lookup would replace vendor behaviour with a guess. How many of the 77 strings parse, and whether the 78th reaches the capability tables, are therefore still a static reading.
+The NR RRC string parser (`0xc63e19e8`, source 1, mode 0) was started the same way on the 77-string file. It reads the string (2,275 bytes), sets up its lists and logs «Start processing … combo from EFS/PM str», then asks for the duplex mode of the first band through a routine at run address 0xdc82aae4, which lies outside the decompressed image (which segment holds it was not found), and which reads band tables filled at boot. It was not taken further: stubbing that lookup would replace vendor behaviour with a guess. How many of the 77 strings parse, and whether the 78th reaches the capability tables, are therefore still a static reading.
 
 **The two files (77 + 1).** The 77 stock strings are kept as they are and one is appended; nothing is removed.
 
@@ -1648,6 +1648,8 @@ The NR RRC string parser (`0xc63e19e8`, source 1, mode 0) was started the same w
 |---|---:|---|
 | `/rfc/radio_resources_selection_table_hw0513_fs0000` | 325 | `610fd198ca7dd17385a34f1f24ff0e6dc52da9c2df3f1755244ed5fb583ed94a` |
 | `/nv/item_files/modem/nr5g/RRC/cap_band_combo_v2` | 2,313 | `86a8e3adb6e29c27af0dafed81d6c77ef61133b0e73678b619403f4346aa8e5b` |
+
+> **Superseded.** The list was rebuilt with the LTE bands in ascending order (next section); its hash is now `4749add2…`. The table is unchanged.
 
 The table holds the stock `DC_7A_n78A` route as a control and the chosen route. The list is the 77-string baseline (2,275 bytes, SHA-256 `0d5b1134…`) followed by `b7A[2]A[1]-b3A[2]-n78A[4:100]A[1:100];`: its first 2,275 bytes are the baseline, and the stock string of the control route, `b7A[2]A[1]-n78A[4:100]A[1:100]`, is among the 77. Both files passed the mocked DIAG EFS2 write, readback, sync, simulated reboot and removal against the real dump again.
 
@@ -1672,3 +1674,40 @@ The table holds the stock `DC_7A_n78A` route as a control and the chosen route. 
 | A crash that static rules did not explain (B1 PCell on the OnePlus 13) | open; static checks are not proof |
 
 **Still not established.** Nothing was written to a phone. The three upper bits of the resource row's last word are lost in the file. The receiver assignment is one of two valid ones. The string parser was not run to the end. Antenna-switch conflicts are covered only through stock backing of each pair, not by reading `asp_conflict_matrix`.
+
+### Known-answer test, a second review, and what changed (2026-12-19, late night)
+
+**The OnePlus 13 cannot calibrate the emulator.** The idea was to run the files that are known to work on the OnePlus 13 (card 0542) through that phone's modem code in the same emulator. Its modem image cannot be loaded: every segment but the first few kilobytes has a byte entropy of 8.00, including the one that holds plain ASCII on the OnePlus 12 (`devcfgManage…`), with file size equal to memory size. That holds for firmware 15.0.0.402, 16.0.10.600 and the phone's own `modem` partition backup. The SM8750 image is encrypted at rest; only the phone's secure loader sees the code. The OnePlus 12 image (SM8650) is plain apart from CLADE.
+
+**Known answers from the same firmware instead.** Stock routes are data the real modem uses, so they serve as the test set: all 168 single-radio routes of card 513 (31 + 43 + 14 LTE, 14 + 27 NR, 35 + 4 LTE + NR) were written as one 18,433-byte table with three technology blocks and given to the vendor parser and search in the emulator, one request per route built from the card's descriptor.
+
+| | Result |
+|---|---|
+| Parser | returns 1, reports 168 combinations, «END EFS processing» |
+| Search finds the route | 168 of 168 |
+| Radios returned, read through the result's pointer | 162 are the route's own rows; 6 are the rows of another stock route with an identical request |
+| Not found, or other radios | 0 |
+
+The six are routes the card tells apart by RX bandwidth class. The EFS search prints the two class bytes and does not compare them: requests with class 0, 1, 2 or 3 give the same result. The candidate and the control were rechecked the same way: the search returns, byte for byte, the 20-byte radios of rows 4, 39, 32 and of rows 4, 12.
+
+This tests the emulator, the file format and the request layout against 168 routes instead of two. It is still not a phone: the expected answers are this repository's reading of the card.
+
+**What the outer function does (static, with the firmware's own message texts).** `rfc_ca_search_mc_bg_entry` (`0xc481b9…`) reads a flag byte at `0xc4461a47`; when it is 0 the EFS table is not searched at all. Otherwise it logs «Searching EFS CA LUT», calls the search with its last argument 0, logs «EFS CA resources found? %d», and on a miss goes to the card: the card's table getters, then `rfc_ca_bg_entries_binary_search`. The last argument selects the layer rule: 0 accepts a request with fewer layers than the entry, 1 requires equal layers (both run in the emulator). The flag byte is set to 1 in `rfc_populate_mc_pll_sel_lut_from_efs_dat` only after `efs_get()` and the parser succeeded. On a parse failure it logs «EFS parse faild» and raises a fatal error only if `/rfc/radio_resrc_sel_tbl_crash_efs_read_fails.dat` exists; that file is not in the real dump, so a malformed table is skipped and the card is used. The one precondition stubbed in the emulator is the «RFC Not Present» check.
+
+**Second review (GPT-6.3 Astra, read-only), verified here before acting.**
+
+Changed:
+
+- *Order of the declared string.* In the 77 stock strings the LTE bands are always in ascending order, also when the second one carries the uplink (`b1A[4]-b3A[4]A[1]-n78A[4:100]A[1:100]`); the reviewer counted 0 exceptions in 8,910 multi-LTE combinations of the 34 cards. The 78th string is now `b3A[2]-b7A[2]A[1]-n78A[4:100]A[1:100];`. The route keeps its own order (PCell first), which is the order the search key has in the card's tables. `cap_band_combo_v2`: 2,313 bytes, SHA-256 `4749add2e03c041607112ce2d92de73e45b59d4aa3b24ce3ee5c7deed26ff271`; the first 2,275 bytes are still the baseline.
+- *Layers against the row.* `audit` accepted a four-layer band group on a two-path row. In 148,412 parts of stock routes the DL layers never exceed the RX paths of the row and a band group with UL layers always has a TX path; both are now checked (0 of 55,126 stock routes flagged, the bad example is refused).
+- *0xB826 expectations.* The log has separate MR-DC and NR-CA lists with a source field each. The addition should show as MR-DC 40 → 41 and NR-CA 37 → 37, compared as sets per list and source, not as «a 78th entry».
+
+Open, in this order of weight:
+
+1. *The 77 are unchanged as strings, not as capabilities.* A component of a stock combination is a 12-byte group, and a string carries only band, bandwidth class, bandwidth and layers. On 513, 11 of the 44 component strings stand for two different groups (ten differ in `num_tx_meeting_combo_pc`, `n78C…` in `srs_carrier_hop`), and every one of the 77 combinations has a non-default value in a field no string can express (`srs_tx_switch_type` 1, 3, 4, 7; `num_tx_meeting_combo_pc` 0, 1, 2; `max_scs`; `ul_qam_cap_index`; field names are those of the newer card format). What the conversion fills in for these when the list comes from the file was not traced. Until it is, writing even the 77 baseline strings may alter what the phone advertises for stock combinations, and the phone check has to compare the UE capability of the 77, not only their presence.
+2. *The check at `0xc63c34f0`* (card table pointer `+0x1cb9c` with a container built from the file) is still not followed.
+3. *Transitions.* Going from B7 + n78 (n78 on receivers 7/8) to the candidate moves n78 to receivers 5/6 while B3 takes receiver 8. Stock does the same on this card (`DC_3A_n78A` has n78 on 7/8, `DC_3A-1A_n78A` on 5/6), so there is precedent, and the alternative assignment has the mirror problem when n78 is added to LTE `7A-3A`. What the modem does during the move was not looked at.
+4. *Dual SIM.* `rfc_dsda_alloc_get_next_option` has its own «Searching EFS CA LUT» messages and a key with a subscription ID, so the table is in play there too. A first phone test should be with one SIM.
+5. *Blind test.* 240 of the 1,280 sampled targets have a stock answer inside a retained four- or five-band route, which makes them easier than the 513 case; the column «receivers included» compares paths and the first word, not layers or the last word. And on 513 the B3 – n78 pair is backed only by the two `DC_1A-3A_n78A` routes, through a superset of RX paths.
+
+The phone procedure of the previous section is amended accordingly: capture from before the modem restarts; judge 0xB826, the over-the-air capability and an actual configuration as three separate results; fix SIM, PLMN and firmware; and read both files back and compare hashes before and after the restart.
