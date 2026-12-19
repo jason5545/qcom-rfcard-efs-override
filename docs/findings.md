@@ -1410,6 +1410,8 @@ The GOT entries are `R_HEX_GLOB_DAT` relocations, so they resolve to the address
 
 All 444 `mcfg_hw` / `mcfg_sw` profiles in both the CN and Global firmware were also checked for a type-1 NV item with ID 28874 (`0x70ca`). None contains it, and the real EFS has no `/nv/item_files/rfnv/00028874`. A stock OnePlus 12 therefore runs without this item, and its LTE combinations are the card's.
 
+**Superseded (2026-12-19, late night).** The getter that LTE RRC uses was traced afterwards: it returns the card's LTE table and NV 28874 is not on that path (see «The EFS radio-resource table, and where the declared list comes from» below). The next paragraph is kept as written at the time.
+
 The practical result is an unsigned test path for LTE with one open question. The modified NV item is valid, the public parser accepts it, and the mocked EFS2 write/readback/rollback works. What still has to be shown on a OnePlus 12 is that 0xB0CD changes when the item is present. No signature and no mount are involved.
 
 
@@ -1450,6 +1452,8 @@ The consumer is now traced:
 
 What happens next was read as far as the capability builder. The three lists land at `+0x19a40`, `+0x19a48` and `+0x19a50` of the capability context (NR-CA, MRDC, NR-DC). In the builder (`0xc5e85b48` on), when all three counts are zero it calls `0xc63b346c`, whose messages are «RRCCAP_PM:MDB not found» and «RRCCAP_PM:PM string not found for current PLMN»: the per-PLMN string from `/mdb/nr/plmn2cacombos_nr.mdb`. When any count is non-zero it skips that call and feeds the three lists to `0xc63dcc74`, once per type. `0xc63dcc74` converts every listed combination and counts each one; it has no branch that drops one. So `cap_band_combo_v2` and the MDB string are two sources of the same thing, a configured combination list, and the EFS file wins when it has entries.
 
+**Superseded (2026-12-19, late night): see «The EFS radio-resource table, and where the declared list comes from» below.** Both messages were located afterwards, neither is a filter on this file, and the «wrongly decoded immediates» were a wrong base address, not a decoding fault. The paragraph is kept as written at the time.
+
 Not found: the code behind «Envelope cap check failed! Ignore EFS combo:%d» (`nr5g_rrc_capabilities_ca_common.c` line 17935) and «RRCCAP: No RF supported band combo indices found for configured band combo» (`nr5g_rrc_capabilities_ca.c`). By their wording a later stage maps each configured combination onto the RF list and drops what has no counterpart, which would make the file a selection from the card's combinations and not a way to add to them. That stage has not been read, so whether it needs an exact RF record or something looser is open. The decompressed `modem.b31` used here also has 33,726 jumps to addresses outside every segment (for example `jump 0xa8fa370c` where the neighbours have `jump 0xc62a3720`), so some extended immediates are decoded wrongly; it is good enough to follow these functions, not to prove by search that a reference does not exist.
 
 ### Corrected direct-EFS simulation (2026-12-19, later)
@@ -1482,3 +1486,46 @@ The old 794/468-byte files and their hashes are withdrawn: their band mapping wa
 A mocked DIAG EFS2 endpoint loaded 1,646 real EFS files. Each test file was written in one chunk, read back with the same hash, synced, and read back with the same hash after a simulated reboot. Every pre-existing file stayed unchanged. Deletion followed by sync returned ENOENT on stat. Artifacts and the machine-readable results are in `out/op12-nr-efs-sim/`, including `simulation-report.json` and `simulate.py`.
 
 **Answer for the OnePlus 12 (rewritten 2026-12-19, night).** `cap_band_combo_v2` can be written to EFS without a mount, and the modem reads it. It is a configured list that takes the place of the per-PLMN MDB string. For a Taiwan SIM there is no MDB string to displace, so the likely effect of the six-string diagnostic file is that the phone advertises at most those six NR and EN-DC combinations instead of the card's 37 and 40: do not write it as it is. A test of whether a combination outside the card can be added should list all of 513's records plus the candidate, and its outcome depends on the later RF mapping, which is not traced. Even if such a combination were advertised, the card's resource tables (`ca_pll_sel_tbls_*`) have no route for it, and what the modem does when the network configures it is unknown. `card513-combos.txt` was checked independently against the 12-byte band-group table (RAT in bits 0-1, band in bits 2-10, class from bit 11, UL flag in bit 7 of byte 2) and is right.
+
+### The EFS radio-resource table, and where the declared list comes from (2026-12-19, late night)
+
+On the OnePlus 13 a combination needs two things in RES: a row in the RRC table (what the modem declares) and a route table (which radios serve it). This section asks where each of the two comes from on the OnePlus 12. Everything below is read from the PJD110 02708 modem; nothing was written to a phone.
+
+**Addresses.** The CLADE-compressed `modem.b31` is stored at `0xc4490000` but runs at `0xd8000000`. The 33,726 «jumps to addresses outside every segment» reported earlier are jumps to the uncompressed segments, printed `0x13b70000` too low because the disassembly used the storage address: adding `0x13b70000` puts 264 of the 300 most common targets on function entries of the other segments. The decompressed image is therefore sound. Addresses in this file stay in the storage view; add `0x13b70000` for the real one. The second ID that many QDB messages carry (`0xd9…`) is the real return address of the logging call, so a message can be located directly: «Envelope cap check failed! Ignore EFS combo:%d» has `0xd9f4b270`, which is `0xc63db270` here.
+
+**Routes: an unsigned EFS table, searched before the card.** `/rfc/radio_resources_selection_table_hw%04d_fs%04d` (`hw0513_fs0000` for this phone) is read at RF initialisation by `rfc_populate_mc_pll_sel_lut_from_efs_dat` (`0xc4816418`, called from `0xc4d43724`). Its parser gives the layout:
+
+| Offset | Field | Check |
+|---|---|---|
+| 0 | u32 magic | must be `0x12345678`, otherwise «The radio resource EFS file has been destroyed» |
+| 4 | u16 version | must be 2 |
+| 6 | u16 hwid | must equal the active card's hwid |
+| 16 | first technology block | |
+
+A technology block starts with a u16 technology (accepted: 0, 1, 2, 3, 4, 7, 8; 7 is NR5G and 8 is LTE + NR5G in the same numbering `rfm_get_ca_combo_pointer_v2` uses) and a u16 number of combinations; the combinations start 16 bytes into the block. Each combination has a u16 running index, a u16 number of band groups (at most 12) and a u16 number of radios (at most 17), then one entry per band group (its index, a PCell flag, technology, band, UL and DL layers, TX and RX bandwidth in kHz, the radios it uses) and one per radio (maximum RX bandwidth, RX and TX indexes). Blocks repeat until the end of the file, at most seven. The band-group and radio entries were read only as far as the field list; a writer needs the exact widths, which are not established yet.
+
+The table is used. `rfc_ca_search_mc_bg_entry` (`rfc_cmw_radio.cpp`) logs «Searching EFS CA LUT», then «EFS CA resources found? %d», and only then goes on to the card's `rfc_ca_pll_sel_tbls`; the call is at `0xc481ba48`. `rfc_get_sc_radio_options_v2` does the same for a single carrier («EFS Search: tech %d band %d», «Resources from EFS: rx sigpath %d and %d, tx sigpath %d», `0xc459eaec`). So the half that on the OnePlus 13 is the route table can be supplied on the OnePlus 12 by an EFS file, with no signature and no mount, and it takes precedence over the signed card.
+
+**Declared list at the RF level: the signed card, with no EFS substitute.** The modem-side wrapper `rfc_get_rrc_ca_table` (`0xc4596750`) calls the card's getter through its vtable with the third argument fixed at 0, so it always receives the final table (`0x3894c` on 513), never the internal one. Its own argument, combined with a global byte, goes into the second argument, for which the card returns NULL unless it is 0: a sub-capability selector, not an internal-table flag. The wrapper copies the four pointers to a global that nothing else writes. `rf_get_lte_ca_combo_pointer` (`0xc49989c0`) returns the first of them, so the `rf_lte_band_bw_class_combo_ptr` of its error message is the card's LTE table, not the parsed NV 28874. `rfm_get_ca_combo_pointer_v2` (`0xc49987fc`) returns the second for NR5G and the third for LTE + NR5G, and NR RRC copies those two at start-up (`0xc63b12a8`, `0xc63b12cc`). Nothing was found that makes NV 28874 part of what LTE RRC is given. This corrects the earlier statement that the caller chooses the internal table with the getter's last argument.
+
+For LTE this closes the EFS route as far as it can be closed without a phone: the declared LTE list is in the signed card, `lte_rrc_cap_efs.c` only prunes («Prune CA combos from EFS»), and the route table from EFS has nothing new to serve.
+
+**Declared list in NR RRC: the configured list is turned into tables without consulting RF.** Two corrections to the previous section first:
+
+- «RRCCAP: No RF supported band combo indices found for configured band combo» is not a filter on an EFS list. Its two sites (`nr5g_rrc_capabilities_ca.c` lines 5821 and 6398) sit among «LTE and NR intraband-ENDC frequencies are Overlapping, Trigger RLF», «srs-carrier-switch validation failed» and «Checking if LTE combo is part of Supported MRDC combo»: it is the check of a combination the network has configured.
+- «Envelope cap check failed! Ignore EFS combo:%d» is the call at `0xc63db26c`, in `0xc63da4b8`. That function is called only from `0xc63dd548`, the `cap_prune` / policy-manager string function, after its validating parse. The check itself is `0xc63e6438`, which the build from the RF tables also uses (`0xc63baa2c`). It is not on the `cap_band_combo_v2` path.
+
+For `cap_band_combo_v2` the builder goes straight from the three lists to `0xc63dcc74` (`0xc5e85bb8` on). Read again, that function frees the old table of the type, allocates a new one (count, 40-byte combination records, 12-byte band groups, the card's layout) and fills it from the configured list. A band group is looked up among the band groups already put in the new table and appended when absent; the card's tables are not read. At the end it sizes the per-band-group capability array of that type from the new band-group count. The policy-manager path ends in the same three calls (`0xc63b5e5c` on), and its message «New PM String available, len:%d, PM report_other_bc_allowed:%d» shows what such a list is for the modem: the combinations to report, with a flag for whether others may be reported too.
+
+What is still not read is what consumes those tables (`0xc63b51a8`, `0xc63badbc` and the encoder). If they are encoded as they stand, a combination listed in `cap_band_combo_v2` is advertised whether or not the card has it. If a later step intersects them with the card's tables, it is not. This is now the one open point for NR and EN-DC, and it can be settled either by reading those consumers or by writing the file on a phone and reading 0xB826.
+
+**Where this leaves the OnePlus 12.**
+
+| | Declared list | Routes |
+|---|---|---|
+| LTE CA | signed card only | EFS table first, then card |
+| NR-CA, EN-DC | signed card at the RF level; in RRC a configured list (`cap_band_combo_v2` or the per-PLMN string) is built into tables without an RF check, consumer not read | EFS table first, then card |
+
+Adding an LTE combination needs a modified card, which a phone with secure boot enabled rejects. Adding an NR-CA or EN-DC combination has a candidate recipe that touches no signed file: list it in `cap_band_combo_v2` together with all of the card's own combinations, and give it a route in the radio-resource table. Neither file has been built yet for that purpose: the first depends on the open point above, the second on the exact entry widths.
+
+The public repositories of the three authors of `jason-akw/qcom-rfcard-mbn-parser` were checked again for this (Fronsipswu, h3nnes, jason-akw: the parser, `qc-combo-dumper`, `qcom-band-menu`, `mtbtool-android-app`, their forks of `qcom-efs-browser` and `uecapabilityparser`). None writes an RF card, `cap_band_combo_v2`, `cap_prune` or the radio-resource table. The NR RRC items their apps do write are feature switches (`cap_control_fdd_ul_mimo`, `cap_limit_rf_mimo`, `cap_nrca_downgrade_1cc`, `cap_feature_band_nr_v2` and similar). The «full X75 efs_override set» in the parser's commit `2181b18` is a set of `*_res.dat` cards (the commit names `1153_0_res_8_3_1_n41_n28_v6.dat`, and the two commits before it add Quectel UBI images and bare `res.dat` input), the format the OnePlus 13 uses, not the legacy ELF cards of the OnePlus 12.
