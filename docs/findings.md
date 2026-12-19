@@ -1559,6 +1559,8 @@ A stored radio matches a card `sr_rsrc` row in its first 14 bytes, and the row's
 
 Checked on 513: of its 130 LTE, NR and LTE + NR routes, 123 convert (7 have a band group on two radios, which the converter does not handle), what the modem would keep for each band group equals the card's descriptor in every compared byte, and no stock route puts two bands on one receiver, as on every SM8750 / SM8850 / SM8975 card.
 
+> **Superseded the same night.** The candidate in the next paragraph (B3 row 75) and the two hashes in the table below it were replaced: see «Blind test, sibling cards, the vendor parser in an emulator, and a corrected candidate». Row 75 holds no receiver of the other two bands, but it uses B3's first two receive chains next to B7, which no stock route of this card does.
+
 **The candidate.** B7 + B3 + n78 is absent from 513, both as a declared combination and as a route. The first attempt took B3 from the stock LTE `7A-3A` route (row 39, receiver 8) next to n78 row 12 (receivers 7 and 8): two bands on one receiver, the condition that made the OnePlus 13 crash. Of the 14 B3 secondary-cell rows in stock routes, four hold no receiver of the other two and share no signal path; two of those are row 75, which the stock `DC_1A-3A_n78A` already pairs with n78 row 12. The candidate is B7 row 4 (receiver 3; RX 61, 64; TX 66), B3 row 75 (receivers 5 and 6; RX 41, 44, 47, 49) and n78 row 12 (receivers 7 and 8; RX 130 to 133; TX 135), after the stock `DC_7A_n78A` as a control.
 
 **The combination strings.** The stock per-PLMN strings in `/mdb/nr/plmn2cacombos_nr.mdb` show the grammar this modem is fed: LTE `b3A[4]A[1]`, `b42C[4,4]`; NR with a bandwidth after each layer count, `n78A[4:100]A[1:100]`, `n257I[2:100,2:100,2:100,2:100]G[2:100,2:100]`. The parser counts combinations by `;` up to a NUL (`0xc63dbf54`) and is given the start of the buffer for all three sources. `cap_band_combo_v2` was rebuilt in that form: all 37 NR and 40 EN-DC records of 513, each checked against the card record it came from and against the stock token shapes, plus `b7A[2]A[1]-b3A[4]-n78A[4:100]A[1:100];`.
@@ -1570,4 +1572,103 @@ Checked on 513: of its 130 LTE, NR and LTE + NR routes, 123 convert (7 have a ba
 
 Both passed the mocked DIAG EFS2 write, readback, sync, simulated reboot and removal against the 1,646 files of the real dump, with every other file unchanged. They are in `out/op12-rr-sim/`; `tools/legacy_radio_resource.py` holds the parser port, the writer, the card reader and the two converters.
 
+> **Superseded the same night.** Two statements of the next paragraph no longer hold. The skipped bytes were tested with the vendor parser in an emulator and do not matter. And the on-phone step it proposes (the 77-string control alone) was dropped: an unchanged baseline cannot show that the file is read, so the check is by addition (77 + 1). See the next section.
+
 **What is still not established.** Nothing here has been written to a phone. The bytes the parser skips are zero in the file, and what the vendor tool puts there is unknown. The two bandwidth-class bytes of a band group and the upper bits of a resource row's last word exist in the card and cannot be carried by the file; the search does not compare them, and what else reads them was not followed. The string parser itself was not read, so a combination string is known to have the stock shape, not to be parsed as intended. And the reading that `cap_band_combo_v2` is advertised as listed is static. The first on-phone step that tests the least is the control alone: write a `cap_band_combo_v2` that lists exactly the card's 77 combinations and check that 0xB826 and service are unchanged (`cap_band_combo_v2.control-77`, 2,275 bytes, SHA-256 `0d5b113409271eb9ce8e25a4a6ddc14b6584cb69fd15667bfd9b280cb799bab9`).
+
+### Blind test, sibling cards, the vendor parser in an emulator, and a corrected candidate (2026-12-19, night)
+
+Four things were asked of the two files above: rebuild a stock combination blind, compare with sibling SM8650 cards, run the vendor parser on the files, and keep the 77 stock strings as the baseline while adding one. The lessons of the OnePlus 13 section were to be applied beyond receivers. The first two changed the candidate.
+
+**What a route occupies.** A legacy card has one `<tech>_band<N>_rx_path_info` and `_tx_path_info` table per band, in 104-byte entries with the signal path at +8 and a device number at +10. RX devices are 0 to 11 and TX devices 12 and 13, the same numbering as on the OnePlus 13. A receiver digit d of a resource row stands for devices 2(d-3) and 2(d-3)+1, and its PLL digit is 3 + (d-3)/2, so receivers 5 and 6 are two receivers on one PLL. A signal path is listed on one or two devices (B3 path 42 on devices 0 and 4, path 41 on 4 and 8), and every TX path on exactly one.
+
+The 34 cards of the PJD110 package (`modem_pr/so`, ten hardware families) were read with this: 53,785 routes in the LTE, NR and LTE + NR tables.
+
+| Check over all stock routes | Result |
+|---|---|
+| RX path sits on a device its `path_info` lists for the row's receiver digit | 91,730 of 91,790 (the 60 others are intra-band n77 routes of the large cards, not explained) |
+| TX path is listed on exactly one device | 15,367 of 15,367 |
+| Two different bands on one receiver, one RX PLL or one RX device | 0 routes |
+| Two different bands on one TX device | 6 routes (cards 601 to 603, an n1 row with two TX paths) |
+| Two different bands with a signal-path number in common | 1,431 routes |
+
+So distinct path numbers are neither needed nor enough; receivers, PLLs and devices are what stock never shares. A band group on two radios (n78 at 200 MHz) does not name a resource row but an entry of `nr5g_rsrc_indices_maps_2radio_arr_sub_cap_high`, a pair of rows (12 and 15 for n78 on 513, receivers 7/8 and 5/6). These are the seven routes the previous section could not convert, and the reason its count said «123 of 130».
+
+Two notes on the row's last word. Its low five bits depend on the receiver, not only on the band: n78 is 19 on receivers 7/8 and 16 on 5/6, on 513, 516 and 540 alike, so the value has to be copied from the row that is used. Bits 6 to 8 take the values 1, 2, 3, 4 and 6 and differ between rows that are otherwise identical (LTE rows 40 and 70 of 513); bits 9 and up are always set. The EFS file cannot carry them and what reads them is still unknown.
+
+**Blind test.** For a stock three-band LTE + NR route: hide every stock route with the same set of bands, rebuild it from what is left, then compare with the hidden answer.
+
+The method that produced the earlier candidate (take the stock two-band anchor, add the third band from any row that holds no receiver of the others) failed on 513's only testable case. For `DC_1A-3A_n78A` it rebuilt B3 as row 42 (receivers 5/6, RX 42, 45, 48, 50); stock has row 75 (receivers 5/6, RX 41, 44, 47, 49). For `DC_3A-1A_n78A` it kept n78 on receivers 7/8 and put B1 on 5/6; stock has B1 on 7/8 with its other path set and n78 on 5/6. Same receivers, different signal paths: the path set a band uses depends on which other bands are active, and a receiver check does not see that.
+
+The method was changed to require stock backing for every pair of bands: a pair of front ends (RX paths, TX paths) is backed when some stock route has both bands at once, each using at least those RX paths and exactly those TX paths. Receivers are then assigned so that every path is on a listed device and no two bands share a PLL. Result of the leave-one-out test with this method (at most 100 targets per card; cards of one family are near copies, so one card per family is shown):
+
+| Card (family) | Targets | Testable | A stock route is among the builds | Top build has stock's signal paths | Top build equals stock, receivers included |
+|---|---:|---:|---:|---:|---:|
+| 502 (aa549 T0) | 100 | 49 | 46 | 44 | 25 |
+| 516 (aa549 PVT) | 100 | 68 | 62 | 58 | 32 |
+| 536 (aa578) | 21 | 9 | 8 | 6 | 5 |
+| 540 (aa579) | 100 | 72 | 58 | 40 | 23 |
+| 513 (aa545, this phone) | 2 | 0 | | | |
+| all 34 files | 1,280 | 789 | 700 | 612 | 346 |
+
+«Not testable» means that with the combination hidden no stock route backs one of its pairs, and the method declines to build. That is the case for both targets of 513: its only three-band LTE + NR combination is B1 + B3 + n78, and B3 as a secondary cell next to n78 exists nowhere else on the card. What the test shows: where the method builds, stock's own route is among the builds in 89% of cases and the first choice has stock's signal paths in 78%; the receiver assignment matches stock in only 44%, so which of the valid receiver assignments the vendor tool would pick is not predicted. What it cannot show is whether a build that differs from stock would work.
+
+**What this means for B7 + B3 + n78 on 513.** B7 has two receive chains on this hardware (paths 60 to 65). In all four stock routes that have B7 together with B1 or B3, the other band uses only its third and fourth chains (B3 RX 47, 49 or 48, 50; B1 RX 28, 30 or 29, 31) and is declared with two layers. The candidate of `abc4eb0` put B3 on all four chains (row 75) next to B7 and declared `b3A[4]`: it passes the receiver check and has no stock backing for the B7–B3 pair. It was wrong, and it is the kind of route the OnePlus 13 section warns about.
+
+With every pair backed there are two builds, with the same signal paths and different receivers:
+
+| | B7 (PCell) | B3 | n78 |
+|---|---|---|---|
+| Chosen | row 4: receiver 3, RX 61, 64, TX 66 | row 39: receiver 8, RX 47, 49 | row 32: receivers 5/6, RX 130 to 133, TX 135 |
+| Alternative | the same | receiver 6, RX 47, 49 (not a row of the card) | row 12: receivers 7/8 |
+
+The chosen one consists of three stock rows: B7 and B3 exactly as in the stock LTE `7A-3A` route, and n78 on the row stock uses in `DC_3A-1A_n78A`. B7 transmits on device 13 and n78 on device 12, as in the stock `DC_7A_n78A`. The three earlier and current routes as an offline regression (`legacy_radio_resource.py audit`): the first try (B3 row 39 with n78 row 12) is rejected for a shared receiver, PLL and RX devices; the `abc4eb0` route for the unbacked pair; the chosen route passes.
+
+**Sibling cards.** Twelve of the 34 cards have B7 + B3 + n78 in stock (502 to 508, 516, 517 of family aa549; 540 to 542 of aa579); none of the aa545 cards (510 to 513) do. Their encodings are the ones above: same entry size, same device numbering, same receiver and PLL digits, same MAX_RX_BW values. With B7 as PCell both families keep n78 on receivers 7/8 and put B3 on PLL 4: aa549 with four chains (`3343` + `4465` + `5587`), aa579 with two (`f3f3` + `f4f6` + `5587`, B3 declared with two layers). aa549 keeps the B3 signal paths of its LTE `7A-3A` route and moves them from receivers 7/8 to 5/6. That is the shape of the alternative above; the chosen build is the other shape, which 513 itself uses in `DC_3A-1A_n78A`. Path numbers were not carried over from other hardware.
+
+**The vendor parser, run.** `qemu-system-hexagon` 11.1.3 (machine `V66G_1024`, flat 4 GiB) was loaded with the segments of the modem image at their virtual addresses and the decompressed CLADE image at 0xd8000000, and single functions were called through the debugger stub. GP is 0xc445f000 (segment 30; `gp+0x1cd10` holds the 4/3 load factor a hash-table sizing routine multiplies by). Replaced by stubs: heap allocation and release, the message routines (their arguments were recorded and resolved with the QShrink database), the hardware-ID getter (513) and one precondition call. Everything else is the firmware's own code.
+
+| Run | Result |
+|---|---|
+| `rfc_radio_resource_get_all_combinations_from_efs` on the 325-byte table | returns 1; logs «There are 2 band groups», «2 radios», «return byte_index 152», «3 band groups», «3 radios», «return byte_index 325», «END EFS processing» |
+| What it stored | the five band groups and five radios are byte for byte what `memory_band_group` and `memory_radio` predict |
+| The 85 bytes the port ignores, set to 0xFF, to 0xA5, to random values, and each alone to 0xFF | same return value and identical stored data every time |
+| 480 single-byte corruptions of the bytes the port does read, given to both | same verdict in 470; in the other 10 the port refuses and the vendor accepts (an RX entry count above 4 is clamped to 4 by the vendor); nothing the port accepts was refused by the vendor |
+| `rfc_bg_search_mc_efs_pll_sel_lut` for B7 (PCell) + B3 + n78 as declared | found; the result points at the candidate's radios |
+| The same with fewer layers (1, 1, 2), or with smaller TX bandwidth | found |
+| B3 asked with four layers; B1 instead of B3; B7 as a secondary cell; the three bands in another order | not found |
+
+So the skipped bytes do not matter to this parser, the stored form is understood, and the table answers the request the declared string leads to. Two things follow for the declaration: the string must not ask for more layers than the route has (hence `b3A[2]`), and the search is order-sensitive. The table follows the card's own order (LTE PCell, LTE secondary, NR); whether the modem builds its request in that order for an EFS entry was not run.
+
+The NR RRC string parser (`0xc63e19e8`, source 1, mode 0) was started the same way on the 77-string file. It reads the string (2,275 bytes), sets up its lists and logs «Start processing … combo from EFS/PM str», then asks for the duplex mode of the first band through a routine in the second compressed text segment (segment 32, not decompressed here) that reads band tables filled at boot. It was not taken further: stubbing that lookup would replace vendor behaviour with a guess. How many of the 77 strings parse, and whether the 78th reaches the capability tables, are therefore still a static reading.
+
+**The two files (77 + 1).** The 77 stock strings are kept as they are and one is appended; nothing is removed.
+
+| EFS path | Bytes | SHA-256 |
+|---|---:|---|
+| `/rfc/radio_resources_selection_table_hw0513_fs0000` | 325 | `610fd198ca7dd17385a34f1f24ff0e6dc52da9c2df3f1755244ed5fb583ed94a` |
+| `/nv/item_files/modem/nr5g/RRC/cap_band_combo_v2` | 2,313 | `86a8e3adb6e29c27af0dafed81d6c77ef61133b0e73678b619403f4346aa8e5b` |
+
+The table holds the stock `DC_7A_n78A` route as a control and the chosen route. The list is the 77-string baseline (2,275 bytes, SHA-256 `0d5b1134…`) followed by `b7A[2]A[1]-b3A[2]-n78A[4:100]A[1:100];`: its first 2,275 bytes are the baseline, and the stock string of the control route, `b7A[2]A[1]-n78A[4:100]A[1:100]`, is among the 77. Both files passed the mocked DIAG EFS2 write, readback, sync, simulated reboot and removal against the real dump again.
+
+**How the addition is to be checked on a phone (not done).** An unchanged baseline proves nothing by itself: a modem that ignores the file shows the same 77. The evidence is the added item.
+
+1. Before writing: record 0xB826 with its source field and the UE capability (MR-DC and NR band-combination lists).
+2. Write both files, restart the modem, record the same two again and the F3 messages of `nr5g_rrc_capabilities_efs.c` and `rfc_cmw_radio.cpp` (`tools/f3cap.py`, `tools/f3decode.py`).
+3. The file took effect if 0xB826 names the EFS source and lists 78 combinations, the first 77 equal to step 1 and the 78th `DC_7A-3A_n78A`, and the UE capability carries the new combination with two layers on B3. «[78] valid combo parsed from EFS/PM string» and «END EFS processing» are the matching F3 lines.
+4. 77 unchanged and no 78th: the file was ignored or the entry dropped; the F3 lines («No valid combo parsed», «Envelope cap check failed», «String too short») say which.
+5. The route is only exercised when a network configures B7 + B3 + n78; «rfc_bg_search_mc_efs_pll_sel_lut … found? 1» is the line to look for.
+
+**OnePlus 13 lessons, applied.**
+
+| Lesson | State for this candidate |
+|---|---|
+| Two bands on one receiver or PLL crash the modem | excluded; checked on devices, not only digits; the old route is caught |
+| A receiver group the phone does not have | excluded; only rows and devices of card 513 are used |
+| Two uplinks on one TX device | excluded; B7 on 13, n78 on 12, as in stock |
+| Path numbers are two bytes; a path must belong to the band and direction | excluded; rows are read as 16-bit paths and each path is checked against the band's `path_info` |
+| Distinct path numbers do not make a route valid | applied; the receive-chain conflict between B7 and B3 was found this way |
+| Declared and routed must agree | layers, bandwidth and PCell agree with the route, and the vendor search finds it; the request order is an assumption |
+| A crash that static rules did not explain (B1 PCell on the OnePlus 13) | open; static checks are not proof |
+
+**Still not established.** Nothing was written to a phone. The three upper bits of the resource row's last word are lost in the file. The receiver assignment is one of two valid ones. The string parser was not run to the end. Antenna-switch conflicts are covered only through stock backing of each pair, not by reading `asp_conflict_matrix`.

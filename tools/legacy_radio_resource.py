@@ -10,22 +10,31 @@ a reader for the card's own route tables.
 
 What is established and what is not:
 
-- The byte layout and every check in `parse()` follow the modem's parser.
+- The byte layout and every check in `parse()` follow the modem's parser. The
+  vendor parser itself, run in an emulator on files built here, accepts them,
+  stores the same bytes as `memory_band_group` / `memory_radio`, and is not
+  affected by the bytes this module writes as zero (docs/findings.md).
 - What the parser stores for a band group has the layout of the card's 12-byte
   `bg_infos` descriptor, and the search compares it with the same request the
   card's descriptors are compared with. So band, technology, layers and
   bandwidth use the card's own values (`group_from_descriptor`).
 - A radio is stored like a card `sr_rsrc` row: receiver digits, RX PLL digits,
-  four RX and two TX signal paths (`radio_from_row`). The MAX_RX_BW_MHZ enum is
-  taken to be the low five bits of the row's last word (5 on 20 MHz rows, 7 on
-  n28, 19 on n78): inferred from the values, not read from code.
-- Not established: the bytes the parser skips (written as zero), the two
-  bandwidth-class bytes and the upper bits of the row's last word, which this
-  file cannot carry. Nothing built here has been written to a phone.
+  four RX and two TX signal paths (`radio_from_row`). The last word of a row is
+  copied only in its low five bits (the MAX_RX_BW_MHZ enum, which depends on the
+  receiver: n78 is 19 on receivers 7/8 and 16 on 5/6).
+- A route is more than distinct path numbers. `LegacyCardRoutes.problems()`
+  checks what the stock cards never do (34 cards, 53,785 routes): two bands on
+  one receiver, RX PLL or device, a path on a device its `path_info` does not
+  list, a path of another band; and `unbacked_pairs()` lists pairs of bands
+  whose signal paths no stock route of the card uses together.
+- Not established: the upper bits of the row's last word (three bits that differ
+  between otherwise equal stock rows), which this file cannot carry. Nothing
+  built here has been written to a phone.
 
 Usage:
   legacy_radio_resource.py inspect FILE [--hwid N]
   legacy_radio_resource.py card CARD.mbn [--table nr5g_2cc]
+  legacy_radio_resource.py audit CARD.mbn BG:ROW BG:ROW ...   (a route as the card writes it)
   legacy_radio_resource.py selftest
 """
 
@@ -284,6 +293,118 @@ class LegacyCardRoutes:
         return result
 
 
+    # What a route occupies ---------------------------------------------------
+
+    def path_devices(self):
+        """{(tech, 'rx' | 'tx', signal path): {'bands': set, 'devices': set}} from the per-band path_info tables.
+
+        RX devices are 0..11 (receiver digit d holds devices 2(d-3) and 2(d-3)+1), TX devices are 12 and 13.
+        """
+        if not hasattr(self, "_paths"):
+            self._paths = {}
+            for name in self.symbols:
+                match = re.fullmatch(r"(lte|nr5g)_band(\d+)_(rx|tx)_path_info", name)
+                if not match:
+                    continue
+                try:
+                    blob = self.blob(name)
+                except ValueError:          # not in the file
+                    continue
+                for i in range(0, len(blob) - 103, 104):
+                    sig_path, device = struct.unpack_from("<HH", blob, i + 8)
+                    entry = self._paths.setdefault((2 if match.group(1) == "lte" else 7, match.group(3), sig_path),
+                                                   {"bands": set(), "devices": set()})
+                    entry["bands"].add(int(match.group(2)))
+                    entry["devices"].add(device)
+        return self._paths
+
+    def row_indices(self, pair):
+        """The `sr_rsrc` rows of a (band group, resource) pair. A band group on two radios names a row pair."""
+        descriptor = self.band_groups()[pair[0]]
+        radios = descriptor[3] >> 3 & 3
+        if radios == 1:
+            return [pair[1]]
+        tech = "lte" if descriptor[2] & 7 == 2 else "nr5g"
+        blob = self.blob(f"{tech}_rsrc_indices_maps_{radios}radio_arr_sub_cap_high")
+        return list(struct.unpack_from(f"<{radios}H", blob, pair[1] * 2 * radios))
+
+    def component(self, pair):
+        """Band, receivers, RX PLLs, devices and signal paths of one (band group, resource) pair."""
+        descriptor = self.band_groups()[pair[0]]
+        tech = descriptor[2] & 7
+        band = struct.unpack_from("<H", descriptor)[0] >> 2 & 0x1FFF
+        paths = self.path_devices()
+        out = {"band": (tech, band), "receivers": set(), "plls": set(), "rx_devices": set(), "tx_devices": set(),
+               "rx": [], "tx": [], "problems": []}
+        for index in self.row_indices(pair):
+            values = struct.unpack("<8H", self.resources("lte" if tech == 2 else "nr5g")[index]["raw"])
+            for j, sig_path in enumerate(values[1:5]):
+                if sig_path == 0xFFFF:
+                    continue
+                digit = values[0] >> (4 if j > 1 else 0) & 0xF
+                pll = values[0] >> (12 if j > 1 else 8) & 0xF
+                out["rx"].append(sig_path)
+                if digit == 0xF:
+                    out["problems"].append(f"rx path {sig_path} has no receiver")
+                    continue
+                device = 2 * (digit - 3) + j % 2
+                out["receivers"].add(digit); out["plls"].add(pll); out["rx_devices"].add(device)
+                entry = paths.get((tech, "rx", sig_path))
+                if entry is None:
+                    out["problems"].append(f"rx path {sig_path} is not in any path_info")
+                elif band not in entry["bands"]:
+                    out["problems"].append(f"rx path {sig_path} belongs to band {sorted(entry['bands'])}")
+                elif device not in entry["devices"]:
+                    out["problems"].append(f"rx path {sig_path} is on device {sorted(entry['devices'])}, the row says {device}")
+                if pll != 3 + (digit - 3) // 2:
+                    out["problems"].append(f"receiver {digit} with PLL {pll}")
+            for sig_path in values[5:7]:
+                if sig_path == 0xFFFF:
+                    continue
+                out["tx"].append(sig_path)
+                entry = paths.get((tech, "tx", sig_path))
+                if entry is None or band not in entry["bands"]:
+                    out["problems"].append(f"tx path {sig_path} is not a path of this band")
+                else:
+                    out["tx_devices"] |= entry["devices"]
+        return out
+
+    def problems(self, parts):
+        """What the stock cards never do, found in a route [(band group, resource), ...]. Same-band parts may share."""
+        parts = [self.component(p) for p in parts]
+        found = [f"part {i}: {text}" for i, part in enumerate(parts) for text in part["problems"]]
+        for i, later in enumerate(parts):
+            for j, earlier in enumerate(parts[:i]):
+                if earlier["band"] == later["band"]:
+                    continue
+                for field, name in (("receivers", "receiver"), ("plls", "RX PLL"), ("rx_devices", "RX device"),
+                                    ("tx_devices", "TX device")):
+                    if earlier[field] & later[field]:
+                        found.append(f"parts {j} and {i} share {name} {sorted(earlier[field] & later[field])}")
+        return found
+
+    def unbacked_pairs(self, parts):
+        """Pairs of parts that no stock route of this card has together with at least these RX paths and these TX paths."""
+        if not hasattr(self, "_stock"):
+            self._stock = []
+            for name in self.symbols:
+                match = re.fullmatch(r"((?:lte|nr5g|lte_nr5g)_\dcc)_pll_sel_search_key_entries_sub_cap_high", name)
+                if match:
+                    for pairs, _ in self.routes(match.group(1)):
+                        self._stock.append([self.component(p) for p in pairs])
+        wanted = [self.component(p) for p in parts]
+
+        def covers(have, need):
+            return have["band"] == need["band"] and set(have["rx"]) >= set(need["rx"]) and set(have["tx"]) == set(need["tx"])
+        missing = []
+        for i, a in enumerate(wanted):
+            for j, b in enumerate(wanted[:i]):
+                if not any(any(covers(x, a) and any(covers(y, b) for y in route if y is not x) for x in route)
+                           for route in self._stock):
+                    missing.append((j, i))
+        return missing
+
+
 def memory_band_group(group):
     """The 12 bytes the modem keeps for a parsed band group."""
     radios = group["radios"]
@@ -336,6 +457,17 @@ def radio_from_row(row):
     return radio
 
 
+def shared_plls(rows):
+    """RX PLLs (second byte of a row) held by more than one of the rows. Receivers 5 and 6 are two receivers on one PLL."""
+    seen, shared = {}, set()
+    for index, row in enumerate(rows):
+        for digit in {row["h0"] >> 8 & 0xF, row["h0"] >> 12 & 0xF} - {0xF}:
+            if digit in seen and seen[digit] != index:
+                shared.add(digit)
+            seen.setdefault(digit, index)
+    return sorted(shared)
+
+
 def shared_receivers(rows):
     """Receivers (first byte of a row, one hex digit per RX pair) held by more than one of the rows."""
     seen, shared = {}, set()
@@ -368,6 +500,7 @@ def _selftest():
     row = {"raw": bytes.fromhex("f3f34d004e00ffffffff5000ffffc71e"), "h0": 0xF3F3}
     assert memory_radio(radio_from_row(row))[:15] == row["raw"][:14] + b"\x07"
     assert shared_receivers([{"h0": 0xF3F3}, {"h0": 0x3343}]) == [3] and shared_receivers([{"h0": 0xF3F3}, {"h0": 0x5587}]) == []
+    assert shared_receivers([{"h0": 0xF4F5}, {"h0": 0xF4F6}]) == [] and shared_plls([{"h0": 0xF4F5}, {"h0": 0xF4F6}]) == [4]
     assert parse(data, 513) == table
     assert build(parse(data)) == data
     for change, text in (
@@ -404,12 +537,31 @@ def main():
     card = commands.add_parser("card")
     card.add_argument("card")
     card.add_argument("--table", default="nr5g_2cc")
+    audit = commands.add_parser("audit")
+    audit.add_argument("card")
+    audit.add_argument("parts", nargs="+", help="BG:ROW, the band-group index and resource index of each band")
     commands.add_parser("selftest")
     args = parser.parse_args()
     if args.command == "selftest":
         _selftest()
     elif args.command == "inspect":
         print(json.dumps(parse(open(args.file, "rb").read(), args.hwid), indent=2))
+    elif args.command == "audit":
+        routes = LegacyCardRoutes(args.card)
+        parts = [tuple(int(x) for x in text.split(":")) for text in args.parts]
+        problems = routes.problems(parts)
+        unbacked = routes.unbacked_pairs(parts)
+        for part in parts:
+            c = routes.component(part)
+            print(f"{'LTE' if c['band'][0] == 2 else 'NR'} band {c['band'][1]}: receivers {sorted(c['receivers'])} "
+                  f"PLL {sorted(c['plls'])} rx {c['rx']} tx {c['tx']} tx devices {sorted(c['tx_devices'])}")
+        for text in problems:
+            print("problem:", text)
+        for j, i in unbacked:
+            print(f"no stock route uses the paths of parts {j} and {i} together")
+        if problems or unbacked:
+            sys.exit(1)
+        print("no problem found; every pair of bands is backed by a stock route")
     else:
         routes = LegacyCardRoutes(args.card)
         print(json.dumps({"hwid": routes.hwid, "table": args.table,
