@@ -1450,7 +1450,7 @@ The consumer is now traced:
 
 **Correction (2026-12-19, night): which branch `cap_band_combo_v2` takes.** The earlier text here said that `nr5g_rrc_cap_efs_get_add_band_combo` uses the validating branch. It does not. That function (`0xc63e35a8`) passes source 1 as a constant and hands on its own caller's stack word as the mode, and its only caller (`0xc63b0c0c`) writes 0 there. The validating branch is what the other caller of `0xc63e19e8` uses (`0xc63dd608`: mode 1, source from a register), which is the `cap_prune` / policy-manager string path in `nr5g_rrc_capabilities_ca_common.c`. So the RF-record comparison describes `cap_prune`, and `cap_band_combo_v2` is parsed and copied without it.
 
-What happens next was read as far as the capability builder. The three lists land at `+0x19a40`, `+0x19a48` and `+0x19a50` of the capability context (NR-CA, MRDC, NR-DC). In the builder (`0xc5e85b48` on), when all three counts are zero it calls `0xc63b346c`, whose messages are «RRCCAP_PM:MDB not found» and «RRCCAP_PM:PM string not found for current PLMN»: the per-PLMN string from `/mdb/nr/plmn2cacombos_nr.mdb`. When any count is non-zero it skips that call and feeds the three lists to `0xc63dcc74`, once per type. `0xc63dcc74` converts every listed combination and counts each one; it has no branch that drops one. So `cap_band_combo_v2` and the MDB string are two sources of the same thing, a configured combination list, and the EFS file wins when it has entries.
+What happens next was read as far as the capability builder. The three lists land at `+0x19a40`, `+0x19a48` and `+0x19a50` of the capability context (MRDC, NR-CA, NR-DC; an earlier version of this sentence had the first two the wrong way round, corrected 2026-12-20 from a run of the parser). In the builder (`0xc5e85b48` on), when all three counts are zero it calls `0xc63b346c`, whose messages are «RRCCAP_PM:MDB not found» and «RRCCAP_PM:PM string not found for current PLMN»: the per-PLMN string from `/mdb/nr/plmn2cacombos_nr.mdb`. When any count is non-zero it skips that call and feeds the three lists to `0xc63dcc74`, once per type. `0xc63dcc74` converts every listed combination and counts each one; it has no branch that drops one. So `cap_band_combo_v2` and the MDB string are two sources of the same thing, a configured combination list, and the EFS file wins when it has entries.
 
 **Superseded (2026-12-19, late night): see «The EFS radio-resource table, and where the declared list comes from» below.** Both messages were located afterwards, neither is a filter on this file, and the «wrongly decoded immediates» were a wrong base address, not a decoding fault. The paragraph is kept as written at the time.
 
@@ -1491,7 +1491,7 @@ A mocked DIAG EFS2 endpoint loaded 1,646 real EFS files. Each test file was writ
 
 On the OnePlus 13 a combination needs two things in RES: a row in the RRC table (what the modem declares) and a route table (which radios serve it). This section asks where each of the two comes from on the OnePlus 12. Everything below is read from the PJD110 02708 modem; nothing was written to a phone.
 
-**Addresses.** The CLADE-compressed `modem.b31` is stored at `0xc4490000` but runs at `0xd8000000`. The 33,726 «jumps to addresses outside every segment» reported earlier are jumps to the uncompressed segments, printed `0x13b70000` too low because the disassembly used the storage address: adding `0x13b70000` puts 264 of the 300 most common targets on function entries of the other segments. The decompressed image is therefore sound. Addresses in this file stay in the storage view; add `0x13b70000` for the real one. The second ID that many QDB messages carry (`0xd9…`) is the real return address of the logging call, so a message can be located directly: «Envelope cap check failed! Ignore EFS combo:%d» has `0xd9f4b270`, which is `0xc63db270` here.
+**Addresses.** The CLADE-compressed `modem.b31` is stored at `0xc4490000` but runs at `0xd8000000`. The 33,726 «jumps to addresses outside every segment» reported earlier are jumps to the uncompressed segments, printed `0x13b70000` too low because the disassembly used the storage address: adding `0x13b70000` puts 264 of the 300 most common targets on function entries of the other segments. The decompressed image is therefore sound. (Corrected 2026-12-20: it was sound for what was read here, but 888 of its words were wrong and the low-priority half of the code was missing; see «The whole CLADE image» below.) Addresses in this file stay in the storage view; add `0x13b70000` for the real one. The second ID that many QDB messages carry (`0xd9…`) is the real return address of the logging call, so a message can be located directly: «Envelope cap check failed! Ignore EFS combo:%d» has `0xd9f4b270`, which is `0xc63db270` here.
 
 **Routes: an unsigned EFS table, searched before the card.** `/rfc/radio_resources_selection_table_hw%04d_fs%04d` (`hw0513_fs0000` for this phone) is read at RF initialisation by `rfc_populate_mc_pll_sel_lut_from_efs_dat` (`0xc4816418`, called from `0xc4d43724`). Its parser gives the layout:
 
@@ -1706,10 +1706,91 @@ Changed:
 
 Open, in this order of weight:
 
-1. *The 77 are unchanged as strings, not as capabilities.* A component of a stock combination is a 12-byte group, and a string carries only band, bandwidth class, bandwidth and layers. On 513, 11 of the 44 component strings stand for two different groups (ten differ in `num_tx_meeting_combo_pc`, `n78C…` in `srs_carrier_hop`), and every one of the 77 combinations has a non-default value in a field no string can express (`srs_tx_switch_type` 1, 3, 4, 7; `num_tx_meeting_combo_pc` 0, 1, 2; `max_scs`; `ul_qam_cap_index`; field names are those of the newer card format). What the conversion fills in for these when the list comes from the file was not traced. Until it is, writing even the 77 baseline strings may alter what the phone advertises for stock combinations, and the phone check has to compare the UE capability of the 77, not only their presence.
+1. *The 77 are unchanged as strings, not as capabilities.* **Answered on 2026-12-20, see the next section: the records are rebuilt with fixed defaults and differ from the card's in 140 of 143 band groups.** A component of a stock combination is a 12-byte group, and a string carries only band, bandwidth class, bandwidth and layers. On 513, 11 of the 44 component strings stand for two different groups (ten differ in `num_tx_meeting_combo_pc`, `n78C…` in `srs_carrier_hop`), and every one of the 77 combinations has a non-default value in a field no string can express (`srs_tx_switch_type` 1, 3, 4, 7; `num_tx_meeting_combo_pc` 0, 1, 2; `max_scs`; `ul_qam_cap_index`; field names are those of the newer card format). What the conversion fills in for these when the list comes from the file was not traced. Until it is, writing even the 77 baseline strings may alter what the phone advertises for stock combinations, and the phone check has to compare the UE capability of the 77, not only their presence.
 2. *The check at `0xc63c34f0`* (card table pointer `+0x1cb9c` with a container built from the file) is still not followed.
 3. *Transitions.* Going from B7 + n78 (n78 on receivers 7/8) to the candidate moves n78 to receivers 5/6 while B3 takes receiver 8. Stock does the same on this card (`DC_3A_n78A` has n78 on 7/8, `DC_3A-1A_n78A` on 5/6), so there is precedent, and the alternative assignment has the mirror problem when n78 is added to LTE `7A-3A`. What the modem does during the move was not looked at.
 4. *Dual SIM.* `rfc_dsda_alloc_get_next_option` has its own «Searching EFS CA LUT» messages and a key with a subscription ID, so the table is in play there too. A first phone test should be with one SIM.
 5. *Blind test.* 240 of the 1,280 sampled targets have a stock answer inside a retained four- or five-band route, which makes them easier than the 513 case; the column «receivers included» compares paths and the first word, not layers or the last word. And on 513 the B3 – n78 pair is backed only by the two `DC_1A-3A_n78A` routes, through a superset of RX paths.
 
 The phone procedure of the previous section is amended accordingly: capture from before the modem restarts; judge 0xB826, the over-the-air capability and an actual configuration as three separate results; fix SIM, PLMN and firmware; and read both files back and compare hashes before and after the restart.
+
+### The whole CLADE image, the string parser run to the end, and what the file does to the 77 stock combinations (2026-12-20)
+
+The open item with the most weight was what the modem puts into the fields a string cannot carry. It is answered here by running the vendor code. The answer changes the plan: listing the 77 stock strings does not leave the 77 stock combinations as they were.
+
+**The code image was incomplete.** The string parser stopped at «a routine at run address 0xdc82aae4 outside the decompressed image». That address is code, in the half of the CLADE region the first decoder did not produce. The region's configuration is at file offset `0x3e1d8` of the modem ELF: compressed stream at physical `0x93490000`, declared size `0x5400000`, then `0x95b90f80` and `0x95b33000`. Read with the public [CUB3D/CLADE_rs](https://github.com/CUB3D/CLADE_rs) (Unlicense, commit `5d51045`) and the `clade_pd_params` structure of the public Hexagon SDK header `clade_api.h`:
+
+| Part | Where (stored view) | What it is |
+|---|---|---|
+| High-priority lines | `0xc4490000`, 632,995 chunks of 64 bytes | one 64-byte line per chunk, read from the front of the chunk; run address `0xd8000000` |
+| Low-priority lines | the same chunks, read backwards from the end | chunk `2j` and chunk `2j+1` each end with a bit-reversed header (5-bit length in bytes, 12 bits of a pointer) and up to 239 payload bits; together they are line `j` at run address `0xdc000000` |
+| Low exception area | `0xc6b33000` to `0xc6ec0000` | the rest of a low line: 64-byte blocks below `0xc6b90f80` (6,014 blocks, the area is exactly full), blocks of up to 32 bytes above it |
+| Word 16 of a literal high line | file offset `0x9193000`, the start of segment 35 (`0xbcb00000`) | one word per literal line; the 888 literal lines carry the indexes 0 to 887 in order |
+| Dictionaries | `0xc6ec0000`, 3 × 0x2000 bytes | as before |
+
+The first decode took the sixteenth word of literal lines from the bytes after the compressed stream, which are zero, so 888 words of the high image were wrong. The place was found by predicting two of them from the repeating instructions around them (`0d6076xx`, `f32013xx`) and searching the image: one hit, the start of segment 35.
+
+| | Before | Now |
+|---|---:|---:|
+| High image, instruction words `llvm-objdump` cannot decode | 692 | 66 |
+| Low image (316,497 lines, 20,255,808 bytes) | not decoded | 0 of 5,063,952 words undecodable |
+
+SHA-256: high `b7828a46dd71b2cf2e34a75be4b15a7c3aac9ae7335c6dbe2b7c3fedc0198b1b`, low `bc0a422d1ae7912e5c3faede9271304cd6cb970bd8f82531e1dfeb96f7418fd1`. The earlier runs were repeated on the corrected image with the low half loaded at `0xdc000000`: the known-answer test of card 513 gives the same 168 combinations, the same 175,608 instructions and the same 162 + 6 answers, and the candidate table parses in the same 7,458 instructions with the same messages. `0xdc82aae4` turns out to be a two-instruction trampoline to a bit test at `0xc44ae25c`.
+
+**Band types.** The parser asks whether a band is FDD, TDD, SDL or SUL through four bit masks in zero-initialised memory (`0xc390d938 + 0x5d0`, `+0x610`, `+0x650`, `+0x690`), so in an emulator that has not booted every band is «none of them». The modem fills them in `0xc656c094`: it waits for a flag that RF initialisation sets («Waiting for RF Init»; the flag is stubbed as set, like the «RFC Not Present» check) and then runs bands 1 to 261 through `0xc63a60f8`, a switch of constants. Run in the emulator (16,971 instructions) it gives 26 FDD bands, 19 TDD (n34, n38 to n41, n48, n50, n51, n53, n77 to n79, n102, n104, n257 to n261), 4 SDL (n29, n67, n75, n76) and 5 SUL (n80 to n84). That is the 3GPP classification, which also says the low half is decoded correctly.
+
+**The parser, run as the modem calls it.** `nr5g_rrc_cap_efs_get_add_band_combo` (`0xc63e35a8`) was called with its caller's arguments (`0xc63b0c0c`) on the 2,313-byte file, after the band-type initialisation. Stubbed: the context getter, a lock, the heap, the message routines.
+
+| | Result |
+|---|---|
+| Instructions | 200,888 |
+| Its own message | «[78] valid combo parsed from EFS/PM string» |
+| Lists | MRDC 41, NR-CA 37, NR-DC 0 |
+| Other messages | 18 × «RRCCAP: Invalid BW default is set, num_of_cc[0]», one per NR band group without an uplink; it comes from the step below and changes nothing |
+
+So all 77 stock strings and the added one are accepted by the vendor parser, and the added one lands in the MRDC list. This replaces the static reading in the earlier sections.
+
+**What the parser leaves in a band group.** After parsing, the same function passes each of the three lists through `0xc63e3680`. For every NR band group it does the following; LTE band groups are not touched:
+
+| Field (names of the newer card format) | Rule |
+|---|---|
+| `dl_bw_per_cc`, `ul_bw_per_cc`, the two antenna fields | filled from the bandwidth class only when the string left them zero |
+| `max_scs` | always overwritten: 4 for a band above 255, else 2 for TDD, else 1 |
+| `srs_tx_switch_type` | always overwritten: 6 when the band is n78, 1 for every other band (the comparison is with the constant `0x138`, band 78 shifted by two) |
+| `ul_qam_cap_index` | always overwritten: 2 |
+
+Nothing between this step and the conversion reads the card: `0xc63da10c`, called before the three conversions, only clears state.
+
+**The conversion.** `0xc63dcc74` was then run as the builder calls it (`0xc5e85bb8`, `0xc5e85be0`) on empty containers, with its two per-band bookkeeping calls (`0xc63d9130`, `0xc63d9370`) stubbed because they need structures built at boot. It sets the mode byte to 1 and builds 41 combinations with 87 band groups (MRDC) and 37 with 59 (NR-CA). The band groups are copied as the previous step left them. In the 40-byte combination record it writes the band-group indexes, the count and a flags word made from four bytes of the parsed combination that the parser never sets, and it zeroes the two words after the count.
+
+**Compared with card 513, combination by combination.** 143 band groups in the 77 stock combinations:
+
+| Field | Groups that differ | Card → file |
+|---|---:|---|
+| any | 140 of 143 | |
+| `num_tx_meeting_combo_pc` | 109 | 1 or 2 → 0 (NR 78, LTE 31) |
+| `srs_tx_switch_type` | 104 | NR: 4 → 6 (32), 1 → 6 (1), 3 → 1 (14), 4 → 1 (10), 7 → 1 (3); LTE: 1 → 0 (44) |
+| `ul_qam_cap_index` | 58 | NR without uplink: 0 → 2 (18); LTE: 1 → 0 (40) |
+| `dl_bw_per_cc`, `max_scs` | 44 each | LTE only: 4 or 5 → 0, 1 or 2 → 0 |
+| `ul_bw_per_cc` | 40 | LTE only: 4 → 0 |
+| `srs_carrier_hop`, `srs_carrier_hop_src` | 6 each | 1 → 0 |
+| Combination flags word | 77 of 77 | `0x0033`, `0x0032`, `0x0833`, `0x1032`, `0x0022` → 0 |
+| The three words after the count | 77 of 77 | non-zero on the card (for example `0x18`, `2`, `1`) → 0, 0 and whatever the allocation held |
+
+A firmware message names the SRS switch types as a bit list, «[t4r4|t1r4-t2r4|t2r4|t2r2|t1r4|t1r2|t1r1|none|invalid]». Read from the right as values 0 to 8 it makes the card consistent: every FDD NR band is «none», n38, n40 and n41 are «t1r2», n77 and n78 «t1r4», and the three n41 groups with two uplink layers «t1r4-t2r4». With that reading the file turns n38, n40, n41 and n77 into «none» and n78 into «t2r4». The reading is an inference from the message, not a decoded enum.
+
+**The builder uses these fields.** In the capability builder that serves the configured tables, `0xc63d4b40` takes `ul_qam_cap_index` (1, and 2 behind a flag of the context, choose between two modulation values), `0xc63d4bd4` takes `max_scs`, and `0xc63d4bf0` takes `srs_tx_switch_type`. So the fields are inputs of what the phone advertises; how each value ends up in the encoded capability, and what other settings (`cap_srs_tx_switch_control`, `cap_srs_2t4r_fallback_1t4r`, `cap_ctrl_srs_as_and_ul_mimo`, `cap_disable_ul_256qam` are item names in the same registry) do to it, was not followed.
+
+**No way was found to say «the card's list plus this one».**
+
+- The grammar has nothing for these fields. The parser's messages name a combination type (DC, CA, swUL), band, SCS, bandwidth class, layers and a maximum bandwidth per carrier, and nothing else.
+- `report_other_bc_allowed` is set only by the policy-manager path (`0xc63b36d8`), and where it is read (`0xc63cef20`) it marks entries of the report list that are in the policy manager's set; it appends nothing. The policy-manager string itself goes through the validating branch, where a combination the card does not have is dropped (`0xc63e20fc`).
+- `cap_band_combo_v2` is the only one of the three sources parsed without the card, and it replaces the card's list as a whole.
+
+**What this means for the two files.** The radio-resource table is unaffected. For `cap_band_combo_v2`:
+
+- The 78 strings are accepted, and the added combination enters the tables the capability is built from. That part of the recipe now rests on executed vendor code.
+- The 77 stock combinations do not stay as they are. Their records are rebuilt from the strings with fixed defaults. On the reading above, a phone with this file would advertise SRS antenna switching differently on every TDD band (n78 as two transmit ports where the card says one, the others as none), and its combination flags (power class, the bits the public parser calls simultaneous RX/TX) would be zero. The earlier statement that the first 2,275 bytes «are the baseline» is true of the bytes and was wrong as a description of the effect.
+- The 2,275-byte control file is therefore not a harmless control. Written alone it would show, on a phone, exactly what the string path changes for stock combinations, and it would change them.
+
+**Not established.** What the differing fields do to the encoded UE capability, and what a network does with the result. The builders were read, not run: they need the context the modem builds at boot (the card's tables behind the RF interface, the per-band structures). Nothing was written to a phone.
