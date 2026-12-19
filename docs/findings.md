@@ -1370,3 +1370,34 @@ An unlocked Android bootloader is not evidence that this hardware authentication
 `/rfc/radio_resources_selection_table_hw0513_fs0000` is a real EFS resource-table entry on this platform. The message strings found so far suggest that it describes radio-resource selection, while the advertised combination list comes from the card itself. That distinction has only been established from strings, not from the functions that consume the table. NV item 28874 still has a parser, but its query interface is marked disabled.
 
 The next code paths to check are `rfc_cmw_radio.cpp` and `rf_endc_band_combos_algorithms.cpp`: whether a table read from EFS can affect the combination list used for UE capability advertisement, or only the resources used after the network selects a combination. Until those consumers are traced, the SM8650 EFS route is not closed by the DLFS result alone.
+
+
+### A new unsigned candidate: NV 28874 and the internal CA table (2026-12-19, later)
+
+The 513 dynamic symbols and relocations give a more precise answer than the strings-only analysis. Its `get_rrc_ca_table` is at `0x1dba4` and has two sources, selected at runtime:
+
+```text
+internal = *(0x5f054)        // GOT relocation to 0x5f2e0
+if internal != 0:
+    return internal
+return *(0x5f058)            // GOT relocation to 0x3894c
+```
+
+The first relocation points to `rfc_hwid513...final_rfm_band_bw_class_internal_combo_info_table_sub_cap_high`, a 16-byte structure in BSS at `0x5f2e0`. The second points to the stock `final_rfm_band_bw_class_combo_info_table_sub_cap_high` at `0x3894c`. Thus a populated internal table takes precedence over the table signed into the card. All 34 legacy cards in the PJD110 firmware have the same 16-byte internal-table symbol, and all are zero as shipped. This is an intentional runtime replacement point, not an accidental feature of card 513.
+
+NV item 28874 (`RFNV_LTE_CA_BW_CLASS_COMBO_I`) is a plausible unsigned source for that table. The PJD110 QDB still contains `rflte_nv_populate_ca_bw_class_combo_nv`, including its decompression, allocation and «New structure is updated» messages, and `rflte_nv_parse_band_combos.c`. The real EFS dump has no `/nv/item_files/rfnv/00028874`, so stock starts without this override. The earlier note about its query interface being disabled remains a separate behavior to trace; parser presence alone does not prove that this build feeds the card's internal table.
+
+The public [denysvitali/ca-combos-editor](https://github.com/denysvitali/ca-combos-editor) and its [format document](https://github.com/denysvitali/ca-combos-editor/blob/master/docs/FORMAT.md) provide an independent 201/202 parser and writer. For an offline test, 513's 84 records were converted into DL 201 / UL 202 entries (six 4-byte slots per 26-byte entry). The DL MIMO mapping used was `2→2, 3→4, 6→2, 8→4, 15→8`, inferred from the route descriptors. UL QAM indexes are not represented in this NV format. Two records already built for the small signed-card experiment were added: `7A-3A-1A` and `28A-3A`.
+
+| | stock NV | modified NV |
+|---|---:|---:|
+| CA records | 84 | 86 |
+| DL + UL entries | 168 | 170 |
+| Uncompressed bytes | 4,372 | 4,476 |
+| zlib bytes | 397 | 408 |
+| Uncompressed SHA-256 | `c29a919c0ac5578435d13d00ebea58625b91a4c0017d088ddceb3bc232ea84a3` | `47163d54968019e5b4e5fd66b699537edfcb6c26c4f268f6cfc1f9aaf9499fb7` |
+| zlib SHA-256 | `793526e5106f9b8782f3d564151d03105f597fc421786a76cefb8c2691e39212` | `2a1a3e031d1283a1bb10ebf18a1931bdde47292770c0e4355b77e153990981ed` |
+
+The first 84 records are unchanged. The public parser reads both files correctly and reports the two added combinations at the end (`DL: 7A2-3A4-1A4 / UL: 7A-3A`, `DL: 28A2-3A4 / UL: 28A-3A`). `go test ./...` passes for ca-combos-editor. A mocked DIAG EFS2 endpoint loaded all 1,646 real EFS files, accepted the 408-byte item, read back the same hash, synced, and removed it with `stat` returning ENOENT; every pre-existing file stayed unchanged. Artifacts are in `out/op12-nv28874-sim/`.
+
+This reopens the no-mount route: if this modem build turns NV 28874 into the internal table, capability can change without modifying or re-signing the legacy card. The missing proof is the initialization link, not the file format: trace `rflte_nv_populate_ca_bw_class_combo_nv` and `get_rrc_ca_table` on a phone, check that the internal pointer becomes nonzero, and compare 0xB0CD. The other EFS resource-table path (`rfc_populate_mc_pll_sel_lut_from_efs_dat`) is still a separate question.
