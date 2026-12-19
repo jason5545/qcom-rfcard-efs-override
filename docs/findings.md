@@ -1413,7 +1413,7 @@ All 444 `mcfg_hw` / `mcfg_sw` profiles in both the CN and Global firmware were a
 The practical result is an unsigned test path for LTE with one open question. The modified NV item is valid, the public parser accepts it, and the mocked EFS2 write/readback/rollback works. What still has to be shown on a OnePlus 12 is that 0xB0CD changes when the item is present. No signature and no mount are involved.
 
 
-### NR, EN-DC and SA (2026-12-19, evening)
+### NR, EN-DC and SA (2026-12-19, evening; corrected after tracing the consumer)
 
 NV 28874 is an LTE item. It cannot carry EN-DC or NR-CA, and nothing like it was found for NR: `rf_nr5g_nv.c` has 87 messages in the QDB and none is about combinations.
 
@@ -1422,34 +1422,58 @@ The four pointers of the card's final table are one table per technology. On 513
 | Table | Symbol suffix | Records | Record |
 |---|---|---:|---|
 | LTE CA | `lte_combos_info_table` | 84 | 50 bytes, band and class in the record |
-| NR (SA single carrier and NR-CA) | `nr5g_combos_info_table` | 37 | 40 bytes, uint16 indexes ended by `0xffff` |
+| NR (SA single carrier and NR-CA) | `nr5g_combos_info_table` | 37 | 40 bytes, uint16 band-group indexes ended by `0xffff` |
 | EN-DC | `lte_nr5g_combos_info_table` | 40 | 40 bytes, same layout |
 | NR + NR | `nr5g_nr5g_combos_info_table` | 0 | (its array is the BSS address `0x5f2e0`) |
 
-Of 513's 37 NR records, 15 have one component and 22 have two; there is no three-carrier NR-CA. Of its 40 EN-DC records, 36 have two components and 4 have three. The Global 516 has 1,470 NR records (30 / 273 / 698 / 469 with one to four components) and 973 EN-DC records. `tools/legacy_lte_ca.py` reads and writes the LTE table only. The index-based NR and EN-DC records have no reader or writer here.
+Of 513's 37 NR records, 15 have one band group and 22 have two. Contiguous carriers are inside a band group, not extra band groups: the table also contains `n41C`, `n78C` and the three-carrier `n78D`. Of its 40 EN-DC records, 36 have two band groups and 4 have three. The Global 516 has 1,470 NR records (30 / 273 / 698 / 469 with one to four band groups) and 973 EN-DC records. `tools/legacy_lte_ca.py` reads and writes the LTE table only.
 
-The modem takes the NR and EN-DC tables from the card through `rfm_get_ca_combo_pointer_v2` (`rf_endc_band_combos_algorithms.cpp`: «CA Combo table not supported for tech LTE. Use rf_get_lte_ca_combo_pointer for LTE table», «CA Combo table is not populated for tech %d»). So NR-CA, EN-DC and the NR bands usable in SA are all in the signed card, behind the same signature check as the LTE table.
+The modem takes the NR and EN-DC tables from the card through `rfm_get_ca_combo_pointer_v2` (`rf_endc_band_combos_algorithms.cpp`: «CA Combo table not supported for tech LTE. Use rf_get_lte_ca_combo_pointer for LTE table», «CA Combo table is not populated for tech %d»). The RF source for these combinations is therefore the signed card. This does not mean that every string accepted by NR RRC can become an RF-supported combination.
 
-NR RRC does read combination strings from EFS. `nr5g_rrc_capabilities_efs.c` names three sources, `cap_prune`, `cap_band_combo` (the string `cap_band_combo_v2` is in `modem.b27`) and the policy-manager string, and `nr5g_rrc_capabilities.c` logs «MRDC / NRCA / NRDC Band combos read from RF» beside «... read from efs cap_prune». The messages around them read as a filter against the RF table, not as a second source: «RRCCAP: No RF supported band combo indices found for configured band combo» and «Envelope cap check failed! Ignore EFS combo:%d». The real EFS has none of these string files. This reading is from message strings only; the functions were not traced.
-
-For SA this means: single-carrier SA on the bands the card lists works as shipped, and SA NR-CA is limited to the card's 22 two-band records. No unsigned route to more NR or EN-DC combinations has been found on this platform.
+The earlier attempt to turn the uint16 values directly into the order of the `n41AA;…n105AA;` strings in `modem.b27` was wrong. It produced impossible LTE bands and bogus stock strings. The actual data path is `nr5g_info_per_band_*` → band-group index → `NR_band_group_table_high`. The packed 12-byte group has RAT and band in word 0, DL class in its high bits, and DL/UL class, bandwidth and antenna fields in the following words. The public [legacy_rfcard_parser.py](https://github.com/jason-akw/qcom-rfcard-mbn-parser/blob/34014129df3d4a98dcd1b5e96c14d0926589d984/legacy_rfcard_parser.py) independently reads all 37 NR and 40 EN-DC records on 513 and gives the same addresses and counts as the dynamic symbols. Its output is what the corrected simulation uses.
 
 
-### NR RRC EFS strings: source separation and an additive candidate (2026-12-19, later)
+### `cap_band_combo_v2`: the actual consumer and its RF boundary (2026-12-19, later)
 
-`cap_prune` and `cap_band_combo_v2` must not be treated as the same mechanism. `cap_prune` is an allowlist: [MT-TECH's worked example](https://mt-tech.fi/en/modify-cap_prune-to-change-5g-en_dc-sa-ca-combinations-on-qualcomm-5g-devices/) says explicitly that it reduces the hardware-defined list and cannot add to it. `nr5g_rrc_capabilities_efs.c` accepts three string sources, `cap_prune`, `cap_band_combo` and the policy-manager string, so the existence of `cap_band_combo_v2` does not by itself prove additive behavior either.
+`cap_prune` is an allowlist: [MT-TECH's worked example](https://mt-tech.fi/en/modify-cap_prune-to-change-5g-en_dc-sa-ca-combinations-on-qualcomm-5g-devices/) says explicitly that it reduces the hardware-defined list and cannot add to it. `cap_band_combo_v2` is a separate input and must not be inferred to have the same semantics merely from its name.
 
-The additive side has two concrete leads. The firmware contains `nr5g_rrc_cap_efs_get_add_band_combo`, and the LTE capability code logs `First external band combo %d being added, ant cfg present %d`. Thus the Qualcomm capability architecture has an external-combo path, not only pruning. The same logs also show RF validation (`The combo being added is not supported by RF due to failed to match band map mask` and `RRCCAP: No RF supported band combo indices found for configured band combo`). Any added combination still has to pass RF validation; the messages do not establish that arbitrary combinations work.
+The first CLADE attempt was also invalid: it treated `modem.b31` as one continuous bitstream and produced broken control flow. The correct [qualcomm-clade2](https://github.com/AlecDusheck/qualcomm-clade2) v1 format has independent 64-byte records and a separate exception pool for literal records. Using compressed size `0x26a28c0`, dictionaries at `0xc6ec0000` and the exception pool immediately after that stream produced 40,511,680 bytes with 692 `<unknown>` lines. The first 4,096 records disassemble with no unknown instructions. The earlier candidate addresses based on the bad disassembly are discarded.
 
-`modem.b31` is CLADE-compressed Hexagon code. It was decompressed successfully (60 MiB) and disassembled, so the NR RRC code is available for this analysis. The EFS path strings go through NV / policy-manager indirection, not direct path xrefs. The exact point where `cap_band_combo_v2` reaches UE capability is still being traced; additive behavior is not claimed as proven.
+The consumer is now traced:
 
-For a meaningful offline test, the card's own tables were decoded. On 513, `n77` and `n78` are individually present but the NR-CA pair `n77+n78` is absent. `n40` is present in the EN-DC table, while `B7+B7+B3+B3+n40` is absent. Those are combinations of existing material, not requests for an unlisted band. The added entries were:
+1. `cap_band_combo_v2` is registry item 16 in the `NR5G_RRC` table, with capacity `0x7530` (30,000). Its default value area is empty. `0xc65056f4` is its getter. At `0xc63b05a4`, the capability initializer calls that getter with `global+0x1a430` as its destination. The same registry family's `cap_add_bw` exists in the real EFS as `/nv/item_files/modem/nr5g/RRC/cap_add_bw`, confirming the path family used by the test; `bc_info_db` is separately under `/nv/reg_files/modem/nr5g/rrc/config/`.
+2. In `0xc63e19e8`, source 1 selects this buffer at `0xc63e1aa4` and reads it at `0xc63e1ac4`. Source 2 is the PM string and source 3 is `cap_prune`. This matches the QDB message that the valid sources are `cap_prune/cap_band_combo/pm_string`.
+3. `0xc63e1c54` calls the common string parser at `0xc63ed60c`. Thus this is an actual read-and-parse consumer, not just a registry name or a diagnostic string.
+4. The normal `nr5g_rrc_cap_efs_get_add_band_combo` path (`0xc63e35a8`) uses the validating branch. At `0xc63e20f0` it calls `0xc63e5b94` for each candidate. Failure jumps to `0xc63e226c`, skipping that candidate. `0xc63e0c48` compares RAT, band, class, bandwidth and antenna fields against RF candidates. At `0xc63e123c`, the EFS component count must equal the number of matched RF components. There is an alternate direct-allocation/copy branch at `0xc63e23a8`, but its existence does not prove that arbitrary strings bypass RF validation on the normal boot path.
 
-| Path | Added text | SHA-256 |
+The consequence is narrower than a universal unlock, but more useful than an allowlist: `cap_band_combo_v2` can feed combinations into the capability builder when they have a complete RF match. A new combination whose bands exist only separately is not enough. The full candidate, including its DL/UL classes, must match. For example, 513 has two variants of `n28+n78`: `n28A[2]A[1]-n78A[4]` and `n28A[2]-n78A[4]A[1]`; asking for UL on both at once is not one of its RF records.
+
+
+### Corrected direct-EFS simulation (2026-12-19, later)
+
+Three positive controls have exact RF matches in 513. Two of them, `B1+B3+n78` and `n28+n78`, are absent from the stock NR MDB for both 466-97 and 466-01, so they are meaningful candidates for capability that the signed RF card has but the stock policy does not advertise:
+
+| Combination | Test string | RF match in the offline model |
 |---|---|---|
-| `/nv/item_files/modem/nr5g/RRC/cap_prune` | `n77AA-n78A;b7AA-b3AA-n40A;` | `93bb977dbe402a3cf7aa896a050593fd82788f4de251273be3476ae99232a965` |
-| `/nv/item_files/modem/nr5g/RRC/cap_band_combo_v2` | `b7AA-b3AA-n40A;b1A[4]A[1]-n40A[4:100]A[1:100];` | `08b0f637aa7d5203032e2cf89bd11bea9a8c3e860a7b2a0275b6e870d62e4dea` |
+| `B1+B3+n78` | `b1A[4]-b3A[4]A[1]-n78A[4]A[1];` | match; absent from both checked MDB PLMNs |
+| `B7+n40` | `b7A[2]A[1]-n40A[2]A[1];` | match |
+| `n28+n78` | `n28A[2]A[1]-n78A[4];` | match; absent from both checked MDB PLMNs |
 
-The second entry includes a band/MIMO/BW example in the same syntax already used by the stock NR MDB. To avoid discarding stock capabilities when the file is a complete source, the files preserve all 37 NR records and 38 of 40 EN-DC records. Two EN-DC records with indexes not present in the public band table (`idx54`, `idx55`) were excluded and recorded rather than guessed. File sizes are 794 and 468 bytes. A mocked DIAG EFS2 endpoint loaded the 1,646 real EFS files, accepted both strings, returned identical hashes, completed sync, and deleted them with ENOENT on stat, leaving every original file unchanged. Artifacts are in `out/op12-nr-efs-sim/`.
+Three negative controls deliberately do not have a full RF match:
 
-This is enough to justify an on-phone test of `cap_band_combo_v2`, without a mount or card re-signature. It is not enough to declare that SA or EN-DC must expand: the remaining proof is the consumer, either by tracing the parsed EFS list into UE capability or by writing the small sample and comparing 0xB826 and the RRC capability response.
+- `n77+n78`: `n77A[4]A[1]-n78A[4]A[1];` — n77 and n78 exist separately, but no complete `n77+n78` RF record exists on 513.
+- `B7+B7+B3+B3+n40`: `b7A[2]A[1]-b7A[2]A[1]-b3A[4]A[1]-b3A[4]A[1]-n40A[2]A[1];` — five components; 513's EN-DC records have at most three band groups.
+- `B7+B3+n40`: `b7A[2]A[1]-b3A[4]A[1]-n40A[2]A[1];` — the individual bands exist, but this complete three-component record is absent.
+
+The model checks exact ordered RAT/band, DL class, UL class and antenna patterns against the public parser's 37/40 card records. It does not model bandwidth because these probes omit it. This is a static model derived from the traced validation, not an execution of the modem parser or the UE capability encoder.
+
+The old 794/468-byte files and their hashes are withdrawn: their band mapping was wrong, the claimed preserved stock combinations were not the card's combinations, and `b7AA-b3AA-n40A` described three components rather than the intended five. The corrected files are:
+
+| Path | Contents | Bytes | SHA-256 |
+|---|---|---:|---|
+| `/nv/item_files/modem/nr5g/RRC/cap_prune` | the three positive controls | 73 | `14f785f088c8a72088b8b798a11babea1f12d6b5dfd40ac1db373250486641e8` |
+| `/nv/item_files/modem/nr5g/RRC/cap_band_combo_v2` | the three positive and three negative controls | 187 | `3418a25079d7371913ac1bcebe44df5980d0e9d807af11a66d2c28df85eea658` |
+
+A mocked DIAG EFS2 endpoint loaded 1,646 real EFS files. Each test file was written in one chunk, read back with the same hash, synced, and read back with the same hash after a simulated reboot. Every pre-existing file stayed unchanged. Deletion followed by sync returned ENOENT on stat. Artifacts and the machine-readable results are in `out/op12-nr-efs-sim/`, including `simulation-report.json` and `simulate.py`.
+
+**Answer for the OnePlus 12:** direct EFS flashing without a mount is a real test path for combinations already present in the signed RF card but omitted by the carrier policy. The normal consumer has an RF-validation gate, so `n77+n78` and the five-component example are expected to be rejected in this model, while `B1+B3+n78` and `n28+n78` are valid candidates. Only an on-phone comparison can prove the resulting UE capability: save the EFS and a baseline 0xB826 / RRC UE Capability first, flash the diagnostic `cap_band_combo_v2`, restart the modem, and require the positive controls to appear and the negative controls to stay absent. The diagnostic file deliberately omits other combinations and is not a stock-preserving production configuration.
