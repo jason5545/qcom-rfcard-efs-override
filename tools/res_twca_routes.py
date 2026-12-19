@@ -40,8 +40,11 @@ from pathlib import Path
 
 import rf_descriptor as rd
 from five_g_pack import is_pack, read_pack
-from res_endc import merge_endc_reports, DEFAULT_LTE_BANDS, DEFAULT_NR_BANDS, add_endc, endc_count, resource_receivers
-from res_nrca import add_nrca, merge_nrca_reports, nrca_count, power_classes
+from res_endc import (
+    merge_endc_reports, DEFAULT_LTE_BANDS, DEFAULT_NR_BANDS, NRCA_RRC, add_endc, endc_count, has_endc, own_combos,
+    parse_band_set, resource_receivers,
+)
+from res_nrca import add_nrca, has_nrca, merge_nrca_reports, nrca_count, power_classes
 from res_cht5cc import (
     components, encode_varint, lte_expression, protobuf_fields, read_card,
     read_varint, replace_fields, simple_lte,
@@ -921,7 +924,29 @@ def main():
              "build does not change, as RFCard Studio's 'More cards, EN-DC and NR-CA only'; a file of five_g_pack.py "
              "(data/myron-5g.txt) stands for all its cards, less those given as base or donor",
     )
+    parser.add_argument(
+        "--donor-new-bands-only", action="store_true",
+        help="of the --endc-nrca-donor cards, take only combos of bands the build has no combo of, made of band "
+             "groups it has (res_endc.add_endc's own): nothing the phone's own cards give is added to or changed; the "
+             "baseline of RFCard Studio's test of the built-in combos",
+    )
+    parser.add_argument(
+        "--donor-whole-bands", nargs="+", default=[], metavar="BANDS",
+        help="with --donor-new-bands-only, band sets (b3+n41, n28+n41) whose combos the --endc-nrca-donor cards give "
+             "as without it: RFCard Studio's test that adds the built-in combos back by their bands",
+    )
+    parser.add_argument(
+        "--donor-held-bands", nargs="+", metavar="BANDS",
+        help="with --donor-new-bands-only, the only band sets it holds the --endc-nrca-donor cards to; of any other "
+             "they give their combos as without it: what RFCard Studio's test found the modem could not run",
+    )
     args = parser.parse_args()
+    if (args.donor_whole_bands or args.donor_held_bands) and not args.donor_new_bands_only:
+        parser.error("--donor-whole-bands and --donor-held-bands go with --donor-new-bands-only")
+    if args.donor_whole_bands and args.donor_held_bands:
+        parser.error("--donor-whole-bands or --donor-held-bands, not both")
+    whole_bands = [parse_band_set(name) for name in args.donor_whole_bands]
+    held_bands = None if args.donor_held_bands is None else [parse_band_set(name) for name in args.donor_held_bands]
     if (args.marker_index is None) != (args.marker_sha is None):
         parser.error("--marker-index and --marker-sha must be used together")
 
@@ -1196,10 +1221,15 @@ def main():
     endc_nr_bands = endc_bands(args.endc_nr_bands, DEFAULT_NR_BANDS)
     if args.endc:
         reports = []
-        for card_id, donor_raw in five_g_donors:
+        own_endc = None
+        for index, (card_id, donor_raw) in enumerate(five_g_donors):
+            # With --donor-new-bands-only an --endc-nrca-donor card adds to what the build holds when the first of
+            # them is reached, and to nothing an earlier one of them gave.
+            if args.donor_new_bands_only and index >= len(donors) and own_endc is None:
+                own_endc = own_combos(new_raw, whole=whole_bands, held=held_bands) if has_endc(new_raw) else None
             try:
                 new_raw, report = add_endc(new_raw, base_raw, donor_raw, card_cmn(base),
-                                           endc_lte_bands, endc_nr_bands, args.lower_mimo)
+                                           endc_lte_bands, endc_nr_bands, args.lower_mimo, own_endc)
             except ValueError as error:
                 # Only that donor's EN-DC combos are left out: new_raw is kept as it was before it.
                 report = {"endc_added": 0, "skipped": str(error)}
@@ -1219,16 +1249,20 @@ def main():
         nrca_bands = tuple(args.nrca_bands) if args.nrca_bands else None if every else tuple(DEFAULT_NR_BANDS)
         reports = []
         own_power_classes = None
+        own_nrca = None
         for index, (card_id, donor_raw) in enumerate(five_g_donors):
             # An --endc-nrca-donor card gives no record of a power class the phone's own cards never give: the ones
-            # the build holds when the first of them is reached.
+            # the build holds when the first of them is reached. --donor-new-bands-only goes by the same build.
             held = None
             if index >= len(donors):
                 if own_power_classes is None:
                     own_power_classes = power_classes(new_raw)
+                    if args.donor_new_bands_only and has_nrca(new_raw):
+                        own_nrca = own_combos(new_raw, NRCA_RRC, whole_bands, held_bands)
                 held = own_power_classes
             try:
-                new_raw, report = add_nrca(new_raw, base_raw, donor_raw, card_cmn(base), nrca_bands, args.ul_ca, held)
+                new_raw, report = add_nrca(new_raw, base_raw, donor_raw, card_cmn(base), nrca_bands, args.ul_ca, held,
+                                           own_nrca)
             except ValueError as error:
                 report = {"nrca_added": 0, "skipped": str(error)}
             reports.append((card_id, report))

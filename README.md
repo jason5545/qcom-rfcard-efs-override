@@ -99,7 +99,11 @@ python3 tools/res_twca_routes.py rf_config_0542_0_0.mbn rf_config_0550_0_0.mbn -
 #    --nrca adds NR-CA (SA) combos too, n78C and n78A + n78A included, as RFCard Studio does from 1.3.0;
 #    --endc-nrca-donor CARD... takes EN-DC and NR-CA only from more cards, after the donors, LTE CA unchanged,
 #    as RFCard Studio 1.4.0 does with cards from another phone; data/myron-5g.txt there stands for the 34 cards of the
-#    POCO F8 Ultra / Redmi K90 Pro Max)
+#    POCO F8 Ultra / Redmi K90 Pro Max;
+#    --donor-new-bands-only takes from those cards only combos of bands the build has no combo of, made of band groups
+#    it has: the baseline of RFCard Studio 1.4.10's test of the built-in combos. --donor-whole-bands n28+n41 b3+n41
+#    gives the named band sets back whole, as a trial of that test does; --donor-held-bands holds back those alone,
+#    as its result does)
 python3 tools/res_audit.py build/0542-twca-routed-res.dat --stock rf_config_0542_0_0.mbn   # the rules, checked apart
 python3 tools/dat_to_efs.py build/0542-twca-routed-res.dat out/0542_0_res.dat
 

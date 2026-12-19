@@ -1224,6 +1224,54 @@ EN-DC ones: six or more components, or no route row of their own).
 With every card of the OnePlus 13 (43), OnePlus 15 (61) and OnePlus 15R / Ace 6T (20) as the base, the merged build with
 the file is byte for byte the one with the 34 MBNs (124 of 124), in the app and, on a sample of three, in these tools.
 
+**What the file adds to a phone, and `--donor-new-bands-only` (2026-12-19).** A China OnePlus 15 (PLK110, card 0305) on
+China Mobile SA would not stay on n41 with the file's combos in its build, and its modem went down in `trm_rf_alloc.cpp:2441`
+(«RF alloc returned FALSE for bands: 0x80 0x0 0x0», 28 times in OPLUS's record, four to five in a row 8 to 29 s after a
+restart); without them the same phone ran eight hours on n41. What the file gave that 0305 (the 1.4.9 build, 55 of the
+phone's own cards merged first):
+
+| | records | of bands the build has a record of | of bands it has none of |
+|---|---|---|---|
+| EN-DC | 43 | 40 | 3 (B1 + n41, B19 + n79, B20 + n40) |
+| NR-CA | 190 | 190 | 0 |
+
+and 43 band groups (7.1) the build did not have, 336 → 379, used by 101 of the 233. A band group states how one band is
+used (bandwidths, layers, SRS switching, UL), so those are bands the phone's own cards use, used in ways they do not.
+On the OnePlus 13's 0542 (36 own cards first) it is 415 records, 382 of bands the build has, and 57 band groups, 336 →
+393. None of the 233 breaks a rule the tools know: res_audit.py passes the build, every path is the base card's own for
+its band, and the three records of n41 alone that the file adds (n41C) are served by rows the card shipped with. Which
+of them the modem could not allocate is not found.
+
+So the rule does not depend on finding it. With `--donor-new-bands-only` an `--endc-nrca-donor` card gives a record only
+when the build, as it stands when the first such card is reached, has no record of the same bands (LTE and NR apart,
+whatever their class), and every band group of the record, with the UL QAM index and TX count the base gives it, is one
+the build has. The phone's own records and band groups then stand byte for byte, with no record beside them of bands
+they cover: on a network that configures only what the phone's cards were made for, the modem is asked nothing it was
+not asked before. 0305 keeps the 3 EN-DC records above; 0542 keeps 26 EN-DC and 1 NR-CA (n28 + n7). Not written to a
+phone yet, so that it runs is not shown either.
+
+What it leaves out falls into groups by band set, the band sets of which the two builds do not hold the same records:
+64 on 0305, 88 on 0542. A band set counts where the records differ, not their number: where the file gives two records
+alike but for a band group, the full build holds the first and the other build the one made of the phone's band
+groups. `--donor-whole-bands` gives the named groups back whole, `--donor-held-bands` holds back the named ones alone;
+all of them given back, or none held, is the full build byte for byte, and holding the odd ones is giving the even ones
+back (0542, the app's build and this tool's the same). RFCard Studio 1.4.10 uses that to ask the phone: on China
+hardware with a China SIM, when the modem crashes by itself on a build with the file's combos, it offers to write the
+build without the groups as a baseline, see that the modem runs it, and give the groups back by halves, with two
+restarts and a look at the registration for each, keeping a record of every step (the app's README has the method and
+what it cannot tell). With any other SIM, and until someone agrees to the test, the build is the full one as before.
+Run once on the OnePlus 13 (0542, Taiwan SIMs taken for a China one, 12/19 09:13–09:18): the baseline, then all 88
+groups, four restarts of 80 s with no crash, and the res left in place the one from before (`1a21e40a…`). SIM 1 came
+back on B7 after one restart of the baseline and on B3 after the other, which is why an LTE band is not held to.
+
+**The bands of that message (an inference).** The three words are a mask, highest first, and LTE band n is bit n − 1:
+that much the OnePlus 13's crashes show (0x0 0x0 0x5 on B1 + B3, 0x0 0x0 0x85 on B1 + B3 + B8, the carriers Telecom
+Watch recorded at those seconds). If the words are 32 bits each and the NR bands follow from bit 62 in the order of
+QMI's active band list (libqmi `QmiNasActiveBand`: n1 250, n2, n3, n5, n7, n8, n20, n28 257, n38, n41 259, … n78 269,
+n79 270), then 0x80 0x0 0x0 is bit 71, n41 alone, which is the band that phone was on; and the OnePlus 13's
+0x20000 0x40000000 0x4 of 12/16 and 12/18 is B3 + n1 + n78, each time while its SIM was on Chunghwa Telecom, which
+runs those three. No trace of the allocation itself confirms it.
+
 **The calibration side** (`SubbandCheck`, `SubbandCal`) names no item, variant or phone. It takes every VTNV file in the
 backups, finds the static variant from EFS, and requires: calibration on band 28 for every path and technology the cmn says
 the card serves it on; EFS holding the dynamic backup's copy (or the built one) of each item it changes, which shows the modem

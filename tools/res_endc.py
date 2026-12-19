@@ -958,6 +958,62 @@ def reference_property(new_bgs, records):
 
 
 ALREADY_THERE = "lowered to a sub-variant that is already there"
+NOT_OWN_GROUP = "a band group none of the phone's own cards gives"
+
+
+def band_set(bgs):
+    """The bands of a record, LTE and NR apart, whatever their class, bandwidth and layers."""
+    return frozenset((bg_get(bg, "tech"), bg_get(bg, "band")) for bg in bgs)
+
+
+def band_set_name(bands):
+    """b3+n41: a band set as one word, LTE before NR, each by band (parse_band_set reads it back)."""
+    return "+".join(f"{'b' if tech == 1 else 'n'}{band}" for tech, band in sorted(bands))
+
+
+def parse_band_set(name):
+    """band_set_name's word as a band set."""
+    return frozenset(({"b": 1, "n": 2}[part[0]], int(part[1:])) for part in name.split("+"))
+
+
+def own_combos(raw, numbers=ENDC_RRC, whole=(), held=None):
+    """What a build holds of its own, for add_endc's and add_nrca's [own]: the band sets (band_set) of its EN-DC
+    records (with NRCA_RRC, its NR-CA records), its band groups (7.1), and which band sets [own] is about: all but
+    [whole], or, when [held] is given, those alone. Of any other band set a donor gives its records as it would
+    without [own]."""
+    rrc = Rrc(field(protobuf_fields(raw), 7)[6], numbers)
+    return (frozenset(band_set(rrc.record(k)[0]) for k in range(len(rrc.refs))),
+            frozenset(rrc.bg(i) for i in range(len(rrc.bgs) // 12)), frozenset(whole),
+            None if held is None else frozenset(held))
+
+
+def own_limits(own, bgs):
+    """Whether [own] is about a donor record of these band groups at all (own_combos' whole and held)."""
+    if own is None:
+        return False
+    return band_set(bgs) in own[3] if own[3] is not None else band_set(bgs) not in own[2]
+
+
+def own_refuses(own, bgs):
+    """Whether [own] keeps a donor record of these band groups out for its bands alone: the build has a record of
+    them."""
+    return own_limits(own, bgs) and band_set(bgs) in own[0]
+
+
+def own_refuses_groups(own, bgs, base_bgs):
+    """Whether [own] keeps a donor record out for a band group the build does not have (fitted_group)."""
+    return own_limits(own, bgs) and any(fitted_group(bg, base_bgs) not in own[1] for bg in bgs)
+
+
+def fitted_group(bg, base_bgs):
+    """A donor's band group as it goes into the base card: UL QAM index and TX count are the base's own for the band
+    (of its first band group of that band with UL as this one has it, else its first of that band)."""
+    same = [b for b in base_bgs if bg_get(b, "tech") == bg_get(bg, "tech") and bg_get(b, "band") == bg_get(bg, "band")]
+    pick = [b for b in same if (bg_get(b, "ul_bw_class") > 0) == (bg_get(bg, "ul_bw_class") > 0)] or same
+    if pick:
+        bg = bg_set(bg, "ul_qam_cap_index", bg_get(pick[0], "ul_qam_cap_index"))
+        bg = bg_set(bg, "num_tx_meeting_combo_pc", bg_get(pick[0], "num_tx_meeting_combo_pc"))
+    return bg
 
 
 def nr_class_reason(bg, ki):
@@ -974,11 +1030,16 @@ def contiguous_list(d):
     return {3: 65, 4: 66}[rd.dl_class(d)]
 
 
-def add_endc(raw, stock_raw, donor_raw, cmn_raw, lte_bands=DEFAULT_LTE_BANDS, nr_bands=DEFAULT_NR_BANDS, lower=False):
+def add_endc(raw, stock_raw, donor_raw, cmn_raw, lte_bands=DEFAULT_LTE_BANDS, nr_bands=DEFAULT_NR_BANDS, lower=False,
+             own=None):
     """The RES [raw] (the base card, possibly with LTE combos added) with the donor's EN-DC combos of the given
     bands that the base lacks. [stock_raw] is the base card as shipped: votes, stock pairs and switch states are
-    learned from it. Returns (new raw, report). Raises ValueError (NO_ENDC / NO_DONOR_ENDC) when either card has no
-    EN-DC table: nothing is added to a card that has none."""
+    learned from it. With [own] (own_combos of the build before a card of another phone, res_twca_routes.py
+    --donor-new-bands-only), a donor record goes in only when the build has no EN-DC record of its bands (band_set)
+    and every band group of it is one the build has: no record of bands the phone's own cards combine is added to,
+    and no band comes to be used in a way they do not use it. Of the band sets [own] is not about
+    (--donor-whole-bands, --donor-held-bands) every record goes in as without it. Returns (new raw, report). Raises ValueError
+    (NO_ENDC / NO_DONOR_ENDC) when either card has no EN-DC table: nothing is added to a card that has none."""
     if not has_endc(raw):
         raise ValueError(NO_ENDC)
     if not has_endc(donor_raw):
@@ -993,6 +1054,7 @@ def add_endc(raw, stock_raw, donor_raw, cmn_raw, lte_bands=DEFAULT_LTE_BANDS, nr
     ki = rd.is_ki(card.descriptors[0])
 
     base_records = [rrc.record(k) for k in range(len(rrc.refs))]
+    base_bgs = [rrc.bg(i) for i in range(len(rrc.bgs) // 12)]
     # With several donors, [raw] already has what the earlier ones added: those records are skipped one by one, while
     # a combo the base card shipped with is left as it is.
     stock_rrc = Rrc(field(protobuf_fields(stock_raw), 7)[6])
@@ -1012,6 +1074,8 @@ def add_endc(raw, stock_raw, donor_raw, cmn_raw, lte_bands=DEFAULT_LTE_BANDS, nr
         bgs, prop = donor_rrc.record(k)
         name = record_name(bgs)
         if name in base_names:
+            continue
+        if own_refuses(own, bgs):
             continue
         # A band list of None takes every band.
         if not all((bands is None or bg_get(bg, "band") in bands)
@@ -1062,6 +1126,9 @@ def add_endc(raw, stock_raw, donor_raw, cmn_raw, lte_bands=DEFAULT_LTE_BANDS, nr
                 drop("a lowered component has no 2-layer form")
                 continue
             signature = tuple(sorted(bg_signature(bg) for bg in new_bgs))
+        if own_refuses_groups(own, new_bgs, base_bgs):
+            drop(NOT_OWN_GROUP)
+            continue
         if signature in base_sigs or signature in added_sigs:
             drop(ALREADY_THERE)
             continue
@@ -1132,7 +1199,7 @@ def add_endc(raw, stock_raw, donor_raw, cmn_raw, lte_bands=DEFAULT_LTE_BANDS, nr
     field5 = builder.field5((ENDC_FIELDS,))
 
     # RRC side.
-    bg_list = [rrc.bg(i) for i in range(len(rrc.bgs) // 12)]
+    bg_list = list(base_bgs)
     bg_lookup = {}
     for i, bg in enumerate(bg_list):
         bg_lookup.setdefault(bg, i)
@@ -1145,12 +1212,7 @@ def add_endc(raw, stock_raw, donor_raw, cmn_raw, lte_bands=DEFAULT_LTE_BANDS, nr
     for plan in planned:
         ids = []
         for bg in plan["bgs"]:
-            same = [b for b in bg_list[:len(rrc.bgs) // 12] if bg_get(b, "tech") == bg_get(bg, "tech")
-                    and bg_get(b, "band") == bg_get(bg, "band")]
-            pick = [b for b in same if (bg_get(b, "ul_bw_class") > 0) == (bg_get(bg, "ul_bw_class") > 0)] or same
-            if pick:
-                bg = bg_set(bg, "ul_qam_cap_index", bg_get(pick[0], "ul_qam_cap_index"))
-                bg = bg_set(bg, "num_tx_meeting_combo_pc", bg_get(pick[0], "num_tx_meeting_combo_pc"))
+            bg = fitted_group(bg, base_bgs)
             if bg not in bg_lookup:
                 bg_list.append(bg)
                 bg_lookup[bg] = len(bg_list) - 1

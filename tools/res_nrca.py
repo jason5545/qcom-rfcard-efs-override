@@ -35,8 +35,9 @@ import struct
 import rf_descriptor as rd
 from res_cht5cc import encode_varint, protobuf_fields, replace_fields
 from res_endc import (
-    ENDC_FIELDS, LTE_FIELDS, NRCA_FIELDS, NRCA_RRC, Card, EndcTranslator, Rrc, RouteBuilder, bandwidth_total, bg_get,
-    bg_set, component_resources, field, lower_bound, max_layers, nr_class_reason, record_expression, resource_receivers,
+    ENDC_FIELDS, LTE_FIELDS, NOT_OWN_GROUP, NRCA_FIELDS, NRCA_RRC, Card, EndcTranslator, Rrc, RouteBuilder,
+    bandwidth_total, bg_get, bg_set, component_resources, field, fitted_group, lower_bound, max_layers, nr_class_reason,
+    own_refuses, own_refuses_groups, record_expression, resource_receivers,
 )
 
 NRCA_TABLE_FOR_COMPONENTS = {1: 68, 2: 70, 3: 72, 4: 74, 5: 76}
@@ -182,7 +183,7 @@ def found_row(table, descriptors, mappings, bgs, pcell):
     return None
 
 
-def add_nrca(raw, stock_raw, donor_raw, cmn_raw, nr_bands=None, ul_ca=True, own_power_classes=None):
+def add_nrca(raw, stock_raw, donor_raw, cmn_raw, nr_bands=None, ul_ca=True, own_power_classes=None, own=None):
     """The RES [raw] (the base card, possibly with LTE and EN-DC combos added) with the donor's NR-CA combos of
     [nr_bands] (None: every band) the base lacks; with [ul_ca] False, records with more than one UL band group are
     left out. [stock_raw] is the base card as shipped. With [own_power_classes], a donor record of a power class
@@ -190,8 +191,10 @@ def add_nrca(raw, stock_raw, donor_raw, cmn_raw, nr_bands=None, ul_ca=True, own_
     card of another phone (--endc-nrca-donor). The routes of such a record are translated to the phone's paths; what
     it says of transmit power is the other phone's amplifiers. 2026-12-18: a China OnePlus 15 (card 0305, one TX path
     on n41) on China Mobile SA would not connect on n41, only on n28, with myron-5g.txt; the build held two records of
-    power class 6, n41A-n28A and n41C-n28A. Returns (new raw, report). Raises ValueError (NO_NRCA / NO_DONOR_NRCA)
-    when either card has no NR-CA table."""
+    power class 6, n41A-n28A and n41C-n28A. With [own] (res_endc.own_combos of the build before a card of another
+    phone, with NRCA_RRC), a donor record goes in only when the build has no NR-CA record of its bands and every band
+    group of it is one the build has (res_endc.add_endc). Returns (new raw, report). Raises ValueError
+    (NO_NRCA / NO_DONOR_NRCA) when either card has no NR-CA table."""
     if not has_nrca(raw):
         raise ValueError(NO_NRCA)
     if not has_nrca(donor_raw):
@@ -209,6 +212,7 @@ def add_nrca(raw, stock_raw, donor_raw, cmn_raw, nr_bands=None, ul_ca=True, own_
     ki = rd.is_ki(card.descriptors[0])
 
     base_records = [rrc.record(k) for k in range(len(rrc.refs))]
+    base_bgs = [rrc.bg(i) for i in range(len(rrc.bgs) // 12)]
     stock_records = [stock_rrc.record(k) for k in range(len(stock_rrc.refs))]
     taken = {record_key(bgs, prop) for bgs, prop in base_records}
     donor_runs = runs_of(donor)
@@ -227,6 +231,8 @@ def add_nrca(raw, stock_raw, donor_raw, cmn_raw, nr_bands=None, ul_ca=True, own_
         key = record_key(bgs, prop)
         if key in taken:
             continue
+        if own_refuses(own, bgs):
+            continue
         name = nrca_name(bgs)
         expression = record_expression(bgs)
 
@@ -235,6 +241,9 @@ def add_nrca(raw, stock_raw, donor_raw, cmn_raw, nr_bands=None, ul_ca=True, own_
 
         if own_power_classes is not None and power_class(prop) not in own_power_classes:
             drop(f"power class {power_class(prop)}, which none of the phone's own cards gives")
+            continue
+        if own_refuses_groups(own, bgs, base_bgs):
+            drop(NOT_OWN_GROUP)
             continue
         if any(bg_get(bg, "dl_bw_class") == 0 for bg in bgs):
             drop("a band group has no DL (SUL)")
@@ -304,7 +313,7 @@ def add_nrca(raw, stock_raw, donor_raw, cmn_raw, nr_bands=None, ul_ca=True, own_
     field5 = builder.field5((NRCA_FIELDS, ENDC_FIELDS, LTE_FIELDS))
 
     # RRC side.
-    bg_list = [rrc.bg(i) for i in range(len(rrc.bgs) // 12)]
+    bg_list = list(base_bgs)
     bg_lookup = {}
     for i, bg in enumerate(bg_list):
         bg_lookup.setdefault(bg, i)
@@ -314,17 +323,11 @@ def add_nrca(raw, stock_raw, donor_raw, cmn_raw, nr_bands=None, ul_ca=True, own_
         prop_lookup.setdefault(p, i)
     segments = {n: list(t) for n, t in rrc.segments.items()}
     refs = list(rrc.refs)
-    original_bgs = bg_list[:]
     for plan in planned:
         ids = []
         new_bgs = []
         for bg in plan["bgs"]:
-            same = [b for b in original_bgs if bg_get(b, "tech") == bg_get(bg, "tech")
-                    and bg_get(b, "band") == bg_get(bg, "band")]
-            pick = [b for b in same if (bg_get(b, "ul_bw_class") > 0) == (bg_get(bg, "ul_bw_class") > 0)] or same
-            if pick:
-                bg = bg_set(bg, "ul_qam_cap_index", bg_get(pick[0], "ul_qam_cap_index"))
-                bg = bg_set(bg, "num_tx_meeting_combo_pc", bg_get(pick[0], "num_tx_meeting_combo_pc"))
+            bg = fitted_group(bg, base_bgs)
             if bg not in bg_lookup:
                 bg_list.append(bg)
                 bg_lookup[bg] = len(bg_list) - 1
