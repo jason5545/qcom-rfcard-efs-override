@@ -11,12 +11,17 @@ a reader for the card's own route tables.
 What is established and what is not:
 
 - The byte layout and every check in `parse()` follow the modem's parser.
-- The meaning of the fields comes from the parser's own log line and from
-  `rfc_get_sc_radio_options_v2` (RX and TX signal paths).
-- The value domains of `tech`, `band`, `dl_layers`, `ul_layers`, the two
-  nibbles of an RX entry (`a`, `b`) and `max_rx_bw` are NOT verified, and the
-  bytes the parser skips are written as zero. A file built here is a format
-  simulation. Do not write one to a phone.
+- What the parser stores for a band group has the layout of the card's 12-byte
+  `bg_infos` descriptor, and the search compares it with the same request the
+  card's descriptors are compared with. So band, technology, layers and
+  bandwidth use the card's own values (`group_from_descriptor`).
+- A radio is stored like a card `sr_rsrc` row: receiver digits, RX PLL digits,
+  four RX and two TX signal paths (`radio_from_row`). The MAX_RX_BW_MHZ enum is
+  taken to be the low five bits of the row's last word (5 on 20 MHz rows, 7 on
+  n28, 19 on n78): inferred from the values, not read from code.
+- Not established: the bytes the parser skips (written as zero), the two
+  bandwidth-class bytes and the upper bits of the row's last word, which this
+  file cannot carry. Nothing built here has been written to a phone.
 
 Usage:
   legacy_radio_resource.py inspect FILE [--hwid N]
@@ -117,8 +122,8 @@ def _parse_combo(r, offset, tech, index):
             "is_pcell": r.u8(offset + 3) == 1,
             "band": r.u16(offset + 4) & 0x1FFF,
             "tech": r.u8(offset + 6) & 0x7,
-            "dl_layers": r.u8(offset + 7) & 0x3,
-            "ul_layers": r.u8(offset + 8) & 0xF,
+            "ul_layers": r.u8(offset + 7) & 0x3,
+            "dl_layers": r.u8(offset + 8) & 0xF,
             "tx_bw_khz": r.u32(offset + 9),
             "rx_bw_khz": r.u32(offset + 13),
             "radios": [],
@@ -188,7 +193,7 @@ def build(table):
                     raise FormatError("a band group's radios must be consecutive")
                 out += struct.pack(
                     "<BHBHBBBIIB", g, 0, 1 if group["is_pcell"] else 0, group["band"], group["tech"],
-                    group["dl_layers"], group["ul_layers"], group["tx_bw_khz"], group["rx_bw_khz"], len(used),
+                    group["ul_layers"], group["dl_layers"], group["tx_bw_khz"], group["rx_bw_khz"], len(used),
                 )
                 out += bytes(used)
                 out += bytes(radios[n]["max_rx_bw"] or 0 for n in used)
@@ -258,6 +263,7 @@ class LegacyCardRoutes:
         for i in range(0, len(blob), 16):
             values = struct.unpack_from("<8H", blob, i)
             rows.append({
+                "raw": blob[i:i + 16],
                 "h0": values[0],
                 "rx": [v for v in values[1:5] if v != 0xFFFF],
                 "tx": [v for v in values[5:7] if v != 0xFFFF],
@@ -278,12 +284,75 @@ class LegacyCardRoutes:
         return result
 
 
+def memory_band_group(group):
+    """The 12 bytes the modem keeps for a parsed band group."""
+    radios = group["radios"]
+    word = (2 if group["is_pcell"] else 0) | (group["band"] & 0x1FFF) << 2
+    byte3 = group["ul_layers"] & 3 | (len(radios) & 3) << 3
+    byte4 = (radios[0] & 0xF if radios else 0) | (0x10 if len(radios) > 1 else 0)
+    return struct.pack("<HBBBxHHxx", word, group["tech"] & 7 | (group["dl_layers"] & 0xF) << 3, byte3, byte4,
+                       group["tx_bw_khz"] // 100 & 0xFFFF, group["rx_bw_khz"] // 100 & 0xFFFF)
+
+
+def memory_radio(radio):
+    """The 20 bytes the modem keeps for a parsed radio."""
+    word = 0xFFFF
+    paths = [0xFFFF] * 4
+    for j, rx in enumerate(radio["rx"]):
+        shift = 8 if j > 1 else 0
+        word = word & ~(0xFF << shift) | (rx["a"] | rx["b"] << 4) << shift
+        paths[j] = rx["sig_path"]
+    tx = (list(radio["tx"]) + [0xFFFF, 0xFFFF])[:2]
+    return struct.pack("<H4H2HB3xH", word, *paths, *tx, radio["max_rx_bw"] or 0, 0x1FFF)
+
+
+def group_from_descriptor(descriptor, radio):
+    """A band group with the values of a card `bg_infos` descriptor, served by one radio."""
+    word = struct.unpack_from("<H", descriptor)[0]
+    if (descriptor[3] >> 3) & 3 != 1:
+        raise FormatError("descriptor spans more than one radio (contiguous carriers), not handled")
+    return {
+        "is_pcell": bool(word & 2), "band": word >> 2 & 0x1FFF, "tech": descriptor[2] & 7,
+        "ul_layers": descriptor[3] & 3, "dl_layers": descriptor[2] >> 3 & 0xF,
+        "tx_bw_khz": struct.unpack_from("<H", descriptor, 6)[0] * 100,
+        "rx_bw_khz": struct.unpack_from("<H", descriptor, 8)[0] * 100,
+        "radios": [radio],
+    }
+
+
+def radio_from_row(row):
+    """A radio with the receivers, PLLs and signal paths of a card `sr_rsrc` row.
+
+    Entries 0 and 1 carry the receiver digits and entries 2 and 3 the PLL digits, so all four are
+    written even on a 2RX row (with 0xFFFF as the path, as in the card).
+    """
+    values = struct.unpack("<8H", row["raw"])
+    word = values[0]
+    rx = [{"a": word >> (8 if j > 1 else 0) & 0xF, "sig_path": values[1 + j], "b": word >> (12 if j > 1 else 4) & 0xF}
+          for j in range(4)]
+    radio = {"rx": rx, "tx": [v for v in values[5:7] if v != 0xFFFF], "max_rx_bw": values[7] & 0x1F}
+    if memory_radio(radio)[:14] != row["raw"][:14]:
+        raise FormatError("row does not survive the conversion")
+    return radio
+
+
+def shared_receivers(rows):
+    """Receivers (first byte of a row, one hex digit per RX pair) held by more than one of the rows."""
+    seen, shared = {}, set()
+    for index, row in enumerate(rows):
+        for digit in {row["h0"] & 0xF, row["h0"] >> 4 & 0xF} - {0xF}:
+            if digit in seen and seen[digit] != index:
+                shared.add(digit)
+            seen.setdefault(digit, index)
+    return sorted(shared)
+
+
 def _selftest():
     table = {"hwid": 513, "techs": [{"tech": 7, "combos": [{
         "band_groups": [
-            {"is_pcell": True, "band": 78, "tech": 7, "dl_layers": 2, "ul_layers": 1,
+            {"is_pcell": True, "band": 78, "tech": 7, "dl_layers": 4, "ul_layers": 1,
              "tx_bw_khz": 100000, "rx_bw_khz": 100000, "radios": [0]},
-            {"is_pcell": False, "band": 28, "tech": 7, "dl_layers": 1, "ul_layers": 0,
+            {"is_pcell": False, "band": 28, "tech": 7, "dl_layers": 2, "ul_layers": 0,
              "tx_bw_khz": 0, "rx_bw_khz": 30000, "radios": [1]},
         ],
         "radios": [
@@ -295,6 +364,10 @@ def _selftest():
         ],
     }]}]}
     data = build(table)
+    assert memory_band_group(table["techs"][0]["combos"][0]["band_groups"][0]) == bytes.fromhex("3a0127090000e803e8030000")
+    row = {"raw": bytes.fromhex("f3f34d004e00ffffffff5000ffffc71e"), "h0": 0xF3F3}
+    assert memory_radio(radio_from_row(row))[:15] == row["raw"][:14] + b"\x07"
+    assert shared_receivers([{"h0": 0xF3F3}, {"h0": 0x3343}]) == [3] and shared_receivers([{"h0": 0xF3F3}, {"h0": 0x5587}]) == []
     assert parse(data, 513) == table
     assert build(parse(data)) == data
     for change, text in (
