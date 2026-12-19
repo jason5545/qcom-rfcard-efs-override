@@ -1443,13 +1443,13 @@ The additive side has two concrete leads. The firmware contains `nr5g_rrc_cap_ef
 
 `modem.b31` is CLADE-compressed Hexagon code. It was decompressed successfully (60 MiB) and disassembled, so the NR RRC code is available for this analysis. The EFS path strings go through NV / policy-manager indirection, not direct path xrefs. The exact point where `cap_band_combo_v2` reaches UE capability is still being traced; additive behavior is not claimed as proven.
 
-For a meaningful offline test, the card's own tables were decoded. On 513, `n77` and `n78` are individually present but the NR-CA pair `n77+n78` is absent. `n25` is present in the EN-DC table, while `B7+B7+B3+B3+n25` is absent. Those are combinations of existing material, not requests for an unlisted band. The files built were:
+For a meaningful offline test, the card's own tables were decoded. On 513, `n77` and `n78` are individually present but the NR-CA pair `n77+n78` is absent. `n40` is present in the EN-DC table, while `B7+B7+B3+B3+n40` is absent. Those are combinations of existing material, not requests for an unlisted band. The added entries were:
 
-| Path | Text | SHA-256 |
+| Path | Added text | SHA-256 |
 |---|---|---|
-| `/nv/item_files/modem/nr5g/RRC/cap_prune` | `n77AA-n78A;b7AA-b3AA-n25A;` | `c3adb022b57dc1600f24d81372e16573bcc3cf42332b275d35b373c78d18c686` |
-| `/nv/item_files/modem/nr5g/RRC/cap_band_combo_v2` | `b7AA-b3AA-n25A;b1A[4]A[1]-n25A[4:100]A[1:100];` | `b4036ecd02c3fd35cc7a3fdd92bf24843b51303f36d2d7c2b8bdb8be1902ddb1` |
+| `/nv/item_files/modem/nr5g/RRC/cap_prune` | `n77AA-n78A;b7AA-b3AA-n40A;` | `93bb977dbe402a3cf7aa896a050593fd82788f4de251273be3476ae99232a965` |
+| `/nv/item_files/modem/nr5g/RRC/cap_band_combo_v2` | `b7AA-b3AA-n40A;b1A[4]A[1]-n40A[4:100]A[1:100];` | `08b0f637aa7d5203032e2cf89bd11bea9a8c3e860a7b2a0275b6e870d62e4dea` |
 
-The second entry includes a band/MIMO/BW example in the same syntax already used by the stock NR MDB. Each file is 26 / 46 bytes. A mocked DIAG EFS2 endpoint loaded the 1,646 real EFS files, accepted both strings in one write each, returned identical hashes, completed sync, and deleted them with ENOENT on stat, leaving every original file unchanged. Artifacts are in `out/op12-nr-efs-sim/`.
+The second entry includes a band/MIMO/BW example in the same syntax already used by the stock NR MDB. To avoid discarding stock capabilities when the file is a complete source, the files preserve all 37 NR records and 38 of 40 EN-DC records. Two EN-DC records with indexes not present in the public band table (`idx54`, `idx55`) were excluded and recorded rather than guessed. File sizes are 794 and 468 bytes. A mocked DIAG EFS2 endpoint loaded the 1,646 real EFS files, accepted both strings, returned identical hashes, completed sync, and deleted them with ENOENT on stat, leaving every original file unchanged. Artifacts are in `out/op12-nr-efs-sim/`.
 
 This is enough to justify an on-phone test of `cap_band_combo_v2`, without a mount or card re-signature. It is not enough to declare that SA or EN-DC must expand: the remaining proof is the consumer, either by tracing the parsed EFS list into UE capability or by writing the small sample and comparing 0xB826 and the RRC capability response.
