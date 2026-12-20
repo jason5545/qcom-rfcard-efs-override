@@ -1140,6 +1140,31 @@ of the 12-17 field test (PCI 342) has `prach-ConfigIndex` 3 and `prach-FreqOffse
   (PCI 472) to home, with no break: data, and with it the uplink, went through on every cell of the list (the records alone
   list only the cell camped on). No cell's `prach-FreqOffset` was read. PCI 429 (eNB 244059), the
   cell where 189 preambles went unanswered, was not among them.
+- **Daily use, 2026-12-18 to 12-20 (Jason's report and Telecom Watch's records, read 12-20 21:49).** Moving around over those
+  days with the 1.4.6 card on the phone, Jason met no 9560 cell where the phone had signal but no service, as on PCI 429; on
+  the routes he uses such cells are rare. RFCard Studio's «Allow 28B as the main carrier» was still on (`upper_main` true in
+  its preferences), so 9560 was out of both blacklists the whole time. What Telecom Watch's `stations.csv` adds (its history
+  notes the cell camped on each time the site changes, not secondaries and not failures):
+  - TWM LTE camped on 9560: 21 entries, 13 cells, 9 eNBs, PCI 472, 408, 111, 82, 81, 51, 469, 343, 295, 139, 342, 74 and 140.
+    All but one are the walk of 12-18 19:31-20:12 above; the other is PCI 140 (eNB 111019) on 12-19 05:44. Of the 42 TWM LTE
+    entries from 12-18 19:31 on, 21 are 9560, 12 B3 1275, 5 B1 250, 3 B7 2850, 1 B8 3525.
+  - From 12-19 06:00 on the TWM slot camped on B1 250, B3 1275, B7 2850 and NR SA n78 (620736, 634752), never on 9560. 9560
+    was still listed among the channels of four eNBs (100101, 103041, 103063, 103068, 12-19 17:45-18:24) while the cell camped
+    on was their B1 or B3, most likely as a secondary carrier. On 12-20 the records hold two TWM entries, both NR SA.
+  - PCI 429 (eNB 244059) appears in no entry of the history; its cell row was last seen 12-18 17:05, the test above.
+
+  So in these records 9560 carried the PCell on 13 cells and failed on none; the records cannot show a failure by themselves,
+  and that part rests on Jason's report. The conclusion above still holds as stated, the uplink works only where a cell's
+  random access sits inside 28A, but PCI 429 stays the only cell known to fail, and taking 9560 as the PCell is usable in
+  daily use rather than a test.
+- **Why 9560 is rarely the PCell in daily use (Jason, 12-20).** The 12-18 runs had B28 locked alone; from 12-19 on nothing
+  was locked, and with all bands open the PCell lands on B1 / B3 or NR SA, with 9560 paired with them as a secondary. In
+  Telecom Watch's station list Jason sees 9560 paired at those cells with normal RSRP and RSRQ (the values are not in
+  `stations.csv`; its band lists only show 9560 at the same cells as the B1 / B3 PCell). A PCI 429 case, signal and no
+  service, needs 9560 as the PCell on a cell whose random access sits above 28A; with B28 not locked alone that has not
+  come up, and locking B28 alone is a deliberate test setting, not a way to use the phone: B28 alone gives some 10-20 Mbps
+  (Jason's figure, not measured here; B28 is a narrow band), too slow for a phone that also serves as a hotspot. Locking
+  FET's 9435 alone is the same kind of lab test.
 
 **The B28 limit outside the RF card.** Before that test the modem never tuned to 9560: its band scans of B28 covered
 756.8-789.3 MHz, 28A. `/nv/item_files/modem/lte/ML1/update_band_range` limits LTE bands: `<u32 count>` and three
