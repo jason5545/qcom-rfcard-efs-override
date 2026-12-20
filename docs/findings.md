@@ -1860,7 +1860,7 @@ NR-CA behaves the same (type 3, the card's NR-CA table, index built by `0xc63d96
 
 **What this means.**
 
-- The recipe of two files does not add a usable NR combination on this phone. The radio-resource table and the advertised list can both be made to contain B7 + B3 + n78, and the phone would then advertise a combination that its own modem refuses when the network configures it. That is worse than not advertising it.
+- The recipe of two files does not add a usable NR combination on this phone. The radio-resource table and the advertised list can both be made to contain B7 + B3 + n78, and the phone would then advertise a combination that its own modem refuses when the network configures it. That is worse than not advertising it. **Narrowed on 2026-12-20 (last section):** this is shown for the lookup on the card's table and read for the path of an `SCG_CFG_REQ`; it is not shown for every order of reconfiguration, and the advertised capability was not encoded.
 - The table the validation reads is the card's, and the card is authenticated (see «Rebuilt legacy cards and the DLFS loader»). Nothing in EFS was found that feeds it.
 - The same holds for NR-CA and, by the code, NR-DC. LTE-only carrier aggregation does not go through this function and is not covered by this result.
 - The open question of the previous section (what the rebuilt fields do to the encoded capability) no longer decides anything for this candidate.
@@ -1899,7 +1899,7 @@ The connectivity mode is a byte read through the context (`0xc640eb78`); the ven
 
 **The byte of function B.** `0xc5ecbaec(sub)` returns the per-subscription LLC settings, 0x34 bytes at `0xbdfb9950`. The initialiser `0xc646ecbc` fills them from EFS: `+4` `skip_ota_trans_coherence_check`, `+5` `skip_ul_max_rank_ota`, `+8` `num_rx_cfg`, `+0xc` `endc_pwr_mgt`, `+0x1a` `llc_enable_profiling`, `+0x20` `llc_suppress_aggr_carrier_bw_check`, `+0x30` `skip_ota_as_srs_resource_set`, and others. Byte `+6` is the exception: the initialiser stores the constant 0 there. It is read at many validation failures as «carry on although the check failed». A search of the 768 call sites of the getter found no other store to `+6`; that is a search, not a proof.
 
-**The run** (`out/op12-emu/emu/flag_run.py`, output in `out/op12-emu/flag.txt`). The getter, both functions and the initialiser are the vendor's code. The capability check `0xc63b30b8` is replaced by its verdict, because the check itself was run on the card's tables in the previous section and its input here would have to come from a decoded RRC message. Also stubbed: the mode getter, logging, and six helpers named in the script.
+**The run** (`out/op12-emu/emu/flag_run.py`, output in `out/op12-emu/flag.txt`). The getter, both functions and the initialiser are the vendor's code. The capability check `0xc63b30b8` is replaced by its verdict. Of that check only the inner lookup `0xc63c1780` was run in the previous section, with the card's table handed to it by the script; that `0xc63bfff4` passes the card's table and how an empty result travels back to `0xc63b30b8` were read, not run. Also stubbed: the mode getter, logging, the function called on the combination record before the check, and six helpers named in the script. The request is all zeros and the PSCell is written by the script.
 
 | Run | Result |
 |---|---|
@@ -1912,13 +1912,13 @@ The connectivity mode is a byte read through the context (`0xc640eb78`); the ven
 | B, mode 2, check says not found, byte `+6` = 0 | «LLCDB: Band combo rejected», returns `0x15` |
 | B, mode 2, check says found | goes on |
 | B, mode 2, check says not found, byte `+6` poked to 1 | «LLCDB: Band combo rejected», returns 0 |
-| Initialiser with every EFS item reading `0xff` | `+4`, `+5`, `+0xc` become `0xff`; `+6` is 0 |
+| Initialiser with every EFS item reading `0xff` (except `llc_enable_profiling`, kept at 0 so the profiler does not start) | `+4`, `+5`, `+0xc` become `0xff`; `+6` is 0 |
 
 **What this means.**
 
 - For B7 + B3 + n78 the flag changes nothing. The network adds n78 with an `SCG_CFG_REQ` that carries the PSCell; at the check the PSCell is set, the lookup finds no card combination, and the request is refused with `0x15`. The case the flag covers is a request with no PSCell in it, where there is no NR combination to check.
 - For NR-CA in standalone mode the release is byte `+6`, and nothing in EFS sets it.
-- The conclusion of the previous section stands: the two files do not add a usable NR combination on this phone.
+- For the request that adds the secondary cell group, the conclusion of the previous section stands. It does not cover every order of reconfiguration; see the next section.
 
 **Not established.**
 
@@ -1926,3 +1926,19 @@ The connectivity mode is a byte read through the context (`0xc640eb78`); the ven
 - A writer of byte `+6` outside the patterns searched (a store through a pointer passed on to another function).
 - What the caller does with `0x15`: SCG failure, re-establishment or something else. Several other validation failures in EN-DC are tolerated when the failure manager already has the cell on its list (`0xc6490018`, «misconfig silence»); the rejection in function A does not go through that path.
 - As before: one firmware build, in an emulator, nothing written to a phone.
+
+### What the two runs do not cover (2026-12-20, after a review)
+
+A review of the two sections above (a second model, asked by the owner) found the conclusion wider than the evidence. The numbers hold: recounting `vld41.json` and `vld78.json` gives 40 of 41 found before and after, the added combination not found. What does not hold is «run and therefore always refused».
+
+**The middle of the check was read, not run.** `vld_run.py` hands the card's table to the lookup itself, in both modes. `flag_run.py` gives function A and B the verdict. Between the two lie the choice of the table in `0xc63bfff4`, the building of the combination record from a real configuration, and the way an empty result becomes a 0 for the caller. Those rest on reading the code.
+
+**An order of events that function A may not see.** The case analysed is: LTE carrier aggregation B3 + B7 first, then the network adds n78. The other order is: EN-DC with B3 + n78 or B7 + n78 first (both are in the card and found, see the controls), then an LTE `RRCConnectionReconfiguration` that adds the other LTE band as an SCell and carries no NR configuration (TS 36.331 lists `sCellToAddModList-r10` and `nr-SecondaryCellGroupConfig-r15` as separate optional fields). First look at the LTE side of this image:
+
+- `lte_rrc_config_nr5g.c` at `0xc5940494`: when the message carries an NR configuration, the flag `nr5g_cfg_present` (byte `+0x85` of the configuration data) is set («Setting nr5g_cfg_present - as NR5G config present»). When it does not, and the EN-DC state from `0xc59f94b8` is neither 0 nor 1, the flag is set only if `0xc593f5dc` returns true («Setting nr5g_cfg_present - as in endc mode»).
+- `0xc593f5dc` returns true («Returning TRUE for SRB or DRB Cfg Change») for three things: bearer fields in the dedicated configuration (mask `0x6000007` of the word at `+0x44c`), pending NR-PDCP bearer masks (`0xc59b8b0c`), and a flag of the LTE configuration database (`0xc5996220`). An added SCell is none of the three.
+- So by this function an SCell-only reconfiguration in EN-DC does not, by itself, lead to an `SCG_CFG_REQ`, and function A would not run. Whether another path sends one (the LTE configuration code has «Scell Info present, getting updated sCell info from LLCDB» next to «Preparing SCG CFG REQ for NR5G», and «Send scg cfg req for TDD config change») was not followed.
+- The LTE side has its own handling of the combination: «[MRDC LTE info] Populated band info list with %d LTE Bands», «Peak layer band combo req sent. Combo type: %d (0:LTE only, 1:MRDC)», «LLC NR5G: Post Process reconfig OTA with STAT UPD IND MRDC combo», «LLC NR5G: mimo cfg validation failed for combo at idx = %d», «LLC DB: exit ENDC, validate LTE CA CAP». Which table the NR side answers such a request from (the card's index [0] or the file's index [1]) is not known. This is the open question now.
+- After a refusal by function A the LTE side has «Received NR5G_RRC_CFG_STAT_UPD_IND(status:%d) FAILURE due to validatn from NR5G-RRC, Triggering RLF»: the text of the message, its condition was not read.
+
+**Where this leaves the two files.** There is no evidence that supports writing them to a phone: on the path that was analysed the modem refuses the combination. There is also no proof that they fail on every path. The second order above, the LTE-side combination handling and the encoded capability (previous sections) are the three things still open offline.
