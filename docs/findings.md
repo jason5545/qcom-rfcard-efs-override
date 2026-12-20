@@ -2277,3 +2277,31 @@ The owner's question for this round: now that the vendor code runs in an emulato
 - The encoders stop where they stopped in the fifth round, so there is still no encoded capability for any case.
 - The LTE carrier-aggregation table of the card was not touched; whether LTE B3 + B7 with the layers a network would use is in it was not rechecked here.
 - Row fields other than the band groups and the first mask were not varied. The NR-CA variant was run through the lookup and the evaluation only.
+
+### Is the signature checked at all? The loader's decision, run (2026-12-20, seventh round)
+
+The owner's objection to the previous section: «the card is authenticated» had only been read, and a signature that sits in a file is not the same as a signature that is checked. That is right, and the previous section stated it too flatly. The decision in `DLFS_OPEN` was run in the emulator this time. Result: the signature is checked only when the hardware reports that authentication is enabled for the modem code segment. Whether a OnePlus 12 reports that is a fuse value, which the emulator cannot supply and which was not read from a phone.
+
+**The decision** (`dlfs.c`, stored address `0xa9b584bc` to `0xa9b58718`; `out/op12-emu/emu6/dlfs_dec.py`, output `out/op12-emu/dlfs_dec.txt`). The vendor code runs as it is; its three inputs are answered by the script.
+
+| Input | Card file |
+|---|---|
+| the word at `0xc07937a8` is 0 | opened; the hardware is not asked and nothing is authenticated |
+| word 1, hardware query `0xa98cd258(3, &auth_en)` answers 0 | opened; the authentication `0xa98ccf20` is not called |
+| word 1, Auth_EN 1, authentication answers `0x2ecb770` | opened |
+| word 1, Auth_EN 1, any other answer, `/nv/item_files/msf/dlfs_img_verify_err_fatal` absent | not opened: «dlfs_auth_img() failed with error», «MBN hash auth failed», «dlfs_open() FAILED», returns −1 |
+| the same with that EFS file present | the vendor's fatal-error routine |
+| the hardware query itself fails | not opened: «failed TO get HW Auth_EN» |
+
+- *The word at `0xc07937a8`.* It is 1 in the image. Searched again now that all code is readable (the two CLADE listings and the plain code segments, by the extender word that covers its 64-byte window): five places use that window, all in `dlfs.c`; the other four take the 8-byte table before it (`0xc07937a0`) or the array after it (`0xc07937b0`). Only `DLFS_OPEN` reads the word and nothing writes it by address. A write through a computed pointer would not show in this search.
+- *The hardware query.* `0xa98cd258` is in `secboot_qdi.c` («Return value from secboot_qdi_is_auth_enabled is %d», «Error in reading auth_en fuse»): a call into the secure-boot driver, outside what is emulated. Its first argument is 3. In the public source of an older platform (`secboot_hw.h` of MSM8909W) 3 is `SECBOOT_HW_MSS_CODE_SEGMENT`, «code segment in SECURE_BOOTn register» for the modem; the SM8650 header is not public, so that the number means the same here is an assumption.
+- *The authentication.* `0xa98ccf20` is given the hash segment and its length. It was not run; only its verdict was supplied. So this round shows what the loader does with a verdict, not that a rebuilt card gets a bad one. That a changed hash segment fails a signature check is how such a check works, not something run here.
+- The per-segment hash comparison in `DLFS_READ` («full segment _fread done, now hash-verify») is separate from all this and was read, not run. `tools/legacy_lte_ca.py` recomputes those hashes.
+
+**What this means.**
+
+- «The card must be signed» is conditional. If the phone's Auth_EN for the modem code segment is 0, a rebuilt card with correct hashes is opened and the row of the previous section could come from a rebuilt card. If it is 1, a rebuilt card is not opened, and without the EFS file the result is a failed open, not a crash.
+- Which of the two a OnePlus 12 is cannot be settled offline. It is the same kind of fuse that decides whether the modem firmware itself has to be signed, and retail phones normally have it set; the owner's OnePlus 13 reports `secureType` 3. For the OnePlus 12 it was not read. On a phone the answer is visible without writing anything: `/proc/oplus_secure_common/secureType` (the overall state, not this exact bit) and the modem's own message «Return value from secboot_qdi_is_auth_enabled is %d» in an F3 log.
+- Why the OnePlus 13 needs no signature: the cards used there are data files that RF code reads from EFS, and no loader step of this kind is on that path. The OnePlus 12 card is a shared object with code (`get_rrc_ca_table` is a function in it) that the dynamic loader opens through DLFS, and the check is in that open. The EFS files of the OnePlus 12 (route table, `cap_band_combo_v2`) are unsigned in the same way as on the OnePlus 13.
+
+**Not established.** The Auth_EN value of any OnePlus 12. What the authentication checks in detail and its verdict for a rebuilt card. What RF does when the card is not opened. Whether anything writes the word at `0xc07937a8` through a pointer.
