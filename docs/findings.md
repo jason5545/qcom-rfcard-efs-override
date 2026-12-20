@@ -2059,6 +2059,8 @@ So for «is the added combination advertised»: the path is now known as far as 
 
 ### Versions, a positive control, and the vendor's own initialiser (2026-12-20, fourth round)
 
+*Note (fifth round, below):* three things said in this section are settled or corrected there. The empty bandwidth masks come from the RF driver's bandwidth query, not from `0xc63f1f94`. The sets at +0x280 of the block at D+0x1cc08, called a «band preference» here and filled with ones by hand, are not band masks. Status 2 and 3 are decided by two masks each card row names; the rule is read and reproduces every status of the runs.
+
 Four things were asked for after the third review: the firmware versions, card 516 as a positive control, a more complete start-up environment, and a first look at stock combinations that may not be advertised. Everything is offline; no phone was written. Scripts are in `out/op12-emu/emu/` and `out/op12-emu/fwtools/`, raw output in `out/op12-emu/` (file names given per point). As before, each statement is marked as run, read, or not known.
 
 **1. Versions (run).** `fwtools/fw_fetch.py` reads a public full OTA without downloading it: the ZIP directory, the payload manifest, and only the install operations that cover the FAT, the directories and the wanted files of the `modem` partition (HTTP range requests; about 6 MB per version for all 34 cards plus `modem.b13`, `modem.mdt` and `ver_info.txt`). The tool was checked against the complete image used so far (same SHA-256 for `513_0_0.mbn` and `modem.b13`). The public source (the list of the ARB checker of Bartixxx32, which queries roms.danielspringer.at) offers twelve PJD110 packages; nine could be read (16.0.0.201 to 17.0.0.100), three had no link (14.0.0.860, 15.0.0.502, 15.0.0.860). The index repository snowwolf725/OnePlus12-fw-repos lists 45 PJD110 versions, but its releases hold boot images only, no modem.
@@ -2144,3 +2146,72 @@ Nothing in this round shows which stock combinations a real phone leaves out. Pe
 
 **Where this leaves the two files.** No evidence supports writing them to a phone, and this round adds a reason for caution rather than removing one: on the advertising side the added combination now gets as far as the EN-DC work list like a stock one (LTE-side evaluation only, request set by hand), while on the validation side every run still refuses it with card 513 and accepts it only with a card that has the row. If both hold on a phone, the combination would be offered and then refused when configured. Neither the final capability message nor the behaviour after the refusal has been observed.
 
+
+### Bandwidth masks, what statuses 2 and 3 are, and the encoders (2026-12-20, fifth round)
+
+Offline as before; nothing written to a phone. Scripts: `out/op12-emu/emu5/` (new ones; the older ones are unchanged). Raw outputs: `out/op12-emu/` (`bw5-513.txt`, `cap3-*.txt/.json`, `predict.txt`, `st_probe-513.txt`, `st516.txt`, `outprobe-*.txt/.json`, `outcmp-513.txt`, `enc-*.txt`). Card 513 unless said otherwise; card 516 where named. Three classes are kept apart below: **run** (executed in the emulator), **read** (disassembly only), **not known**.
+
+**1. Why the per-band bandwidth masks were empty.** The three candidates of the fourth round, one by one (`bw3.py`, `bw4.py`, `bw5.py`):
+
+- *The static per-band table is not the cause* (run). `0xc63a60f8` fills a record with masks (n78: 0x2be, 0x7ebe, 0x7ebe for the three first spacings). `0xc63a7aac` then ANDs them with what `0xc63a76f4` returns, and that is where they become 0.
+- *`0xc63f1f94` is not the cause* (run). With its stand-in removed the routine runs whole (the initialiser takes 301,725 instructions instead of 300,291), the 13 per-band records are byte-identical (same hash) and the masks are still 0. Only the settings block D+0x178.. differs. It is no longer replaced.
+- *The cause is the RF driver's bandwidth query* (read and run). `0xc63a7634(band, spacing)` asks `0xc5e88a84`, which is one instruction: `r0 = memub(gp+0x8ab)`. That byte is 2 in the image; the RF initialiser around `0xc4d73030` writes 1 into it when it succeeds (writes at `0xc4d7335c` and `0xc4d73478`). The stand-in answered 1, which is the state of a phone whose radio works, and the code then calls `0xc6333b00` -> `0xc47c41e0` (RF band, spacing, mask). The RF code reads the same byte from memory through its own trampoline `0xc45b2fac` and finds 2; with the byte set to 1 it goes on to `0xc47c4308`, which asks the RF card object (`0xc44b8e1c`) and stops in the vendor's fatal-error path because that object does not exist here (trace in `bw4.py`). Any other answer than 1 makes `0xc63a7634` return 0xffff (read; not run as a whole, because the initialiser takes another path into operating-system code with that answer).
+
+So the input that is missing is the RF driver's per-band bandwidth table, built on a phone by the RF initialiser from the card's signal paths. It was **not** reproduced. `boot2.py` puts a stand-in at `0xc6333b00`: every bandwidth for every band and spacing; the vendor's static table then limits it (n78: 30 kHz 0x7ebe; n1: 15 kHz 0xbf). This is an upper bound, not the phone's values. Two further inputs of the same function were read and left at «not set»: the per-band lists read by `0xc63e2898` and `0xc63e25f4` (they AND and OR further masks; EFS-backed, all zero here) and the item `cap_disable_bw_limit`.
+
+With that stand-in (run, `cap3_run.py`; `0xc5ad4e88`, the context getter the sort comparator `0xc5e88fc4` uses, also needed a stand-in):
+
+| card 513, table in use | NR band index list | calls of `0xc63df0ec` type 2 / 3 / 4 | NR-CA rows at status 1 / 2 | EN-DC rows at 1 / 3 | work lists EN-DC / NR-CA (request set by hand) |
+|---|---|---|---|---|---|
+| stock | 13 bands | 11 / 13 / 13 | 6 / 31 | 37 / 3 | 37 / 6 |
+| 77-row control file | 13 | 11 / 13 / 13 | 37 / 0 | 40 / 0 | 40 / 41 elements |
+| 78-row candidate file | 13 | 11 / 13 / 13 | 37 / 0 | 41 / 0 | 41 / 41 elements |
+
+NR-CA is now evaluated and counted. Type 4 (NR-DC) is called 13 times on a table that is empty here (the public parser does not read an NR-DC table, so none is loaded). The 6 stock NR-CA rows at 1 are n38A, n40A, n41C, n77A, n78C, n78A; the other 31 are at 2, for the reason in point 2. The candidate's row 40 (B3A+B7A+n78A) is in the EN-DC work list, as in the fourth round. Card 516 in the same environment (boot 7,428,975 instructions): EN-DC 548 / 148 / 277 as before, NR-CA 32 rows at 1 and 1,438 at 2, work lists 548 and 32 with the request set by hand; B3A+B7A+n78A (rows 414, 418) is at 3 and not in the work list, the six larger rows (355, 356, 383, 384, 411, 415) are.
+
+**2. What statuses 2 and 3 are.** Read in `0xc63df0ec` and checked against every run.
+
+Each 40-byte combination of a card table names two 32-byte masks of the table's mask array: one at +0x1c (A below) and one at +0x20 (B). The function compares them with a 32-byte «enabled» mask E picked by type from block P: P+0x178 for type 2 (EN-DC), P+0x198 for type 3 (NR-CA), P+0x1b8 for type 4.
+
+- A and E share no bit: status 2.
+- A, B and E share a bit: status 3 (when a flag of the function is set; it was in every run).
+- Otherwise 1, unless bits 0xc0 of the row's flags lead to 7, 8 or 9 (not seen).
+
+`predict.py` applies this to the card file alone, with E taken from the run: card 516 EN-DC 973 of 973 rows (548 / 148 / 277), 516 NR-CA 1,470 of 1,470, card 513 EN-DC 40 of 40, NR-CA 37 of 37. No row differs.
+
+*What the bits are* (read, partly run). They are entry numbers of a table the modem holds at `0xc3742240`: 60,240 bytes, first byte a flag, then a 32-byte identifier. `0xc63ed258` copies it from one of two tables built into the modem image (`0xbfbb70c4`, `0xbfbc5c14`). Every card table carries a 32-byte identifier at +0x28 of its descriptor (the same in cards 513 and 516, EN-DC and NR-CA), and `0xc63ecf88` compares it with the modem table's; the cards' identifier equals that of the first built-in table. The built-in table defines entries 0 to 9, each with a type byte; the card masks use 75 of the positions 0 to 77 (all ten cards looked at: 502, 510, 513, 516, 540). `0xc63e945c` turns the entries into sets by type in the block at D+0x1cc08, and `0xc63cd778` computes E from those sets, subtracting further sets under conditions on flags that are zero here. In every run: E = {0,1,2,3,4,8,9} for EN-DC, {2} for NR-CA (plus 55, which came only from the ones written by hand and changes no status: `cap3-513-prefvendor.txt`), {2,4} for NR-DC.
+
+What an entry *means* is not known. The record of each entry holds numbers such as 100, 120, 40, 8, 4, 12; not decoded.
+
+*Correction of the fourth round.* The four sets at +0x280.. of the block at D+0x1cc08 are sets of these entry numbers, not band masks, and the vendor code fills them itself; writing ones into them was a wrong stand-in of the third round, harmless for the statuses as shown above.
+
+*The 148 rows at 2 on card 516, and the 27 rows with two NR bands that are at 1* (`st516.py`, card file only). All 27 name mask 107 = {0}; their NR pairs are n38+n78, n40+n77, n40+n78, n41+n77, n41+n78. The 148 name mask 109 = {7} (77 rows) or mask 111 = {6} (71 rows); their NR pairs are 25 others, each with an FDD band (n1+n78, n3+n78, n28+n41, ...). No NR pair occurs with both statuses, and no mask is shared between the two groups. So in the runs the difference is which table entry the row names: 0, or 6 / 7, and entries 6 and 7 are not in E. «Two NR bands» is not the condition; the flags word is not either (0x0033 and 0x003b occur in both groups).
+
+*Status 3.* The fourth round's guess (a row covered by a larger one) now has a mechanism rather than a correlation only: the second mask B, which the public parser labels `envelope_mask`, is non-empty exactly on such rows (513: 3 of 40 rows; 516: 282 of 973, 277 of which end at 3), and status 3 keeps the row out of the work list while the larger rows are in it. What the network is told about the smaller row was not observed.
+
+*What this does not establish.* E depends on the table entries' types and on flags answered by stand-ins (EFS items as zeros, single-SIM mode, two feature queries). A phone may enable other entries. The 31 NR-CA rows at 2 on card 513 include n1A, n3A and n28A alone; a phone that offers those bands standalone cannot have E = {2}, so the E of these runs is at least for NR-CA not a phone's. Which rows end at 2 on a phone is therefore **not known**; the rule and its inputs are.
+
+*An effect of the string file.* With `cap_band_combo_v2` in place the converted tables are used and every row ends at 1 (control file: NR-CA 37 of 37, EN-DC 40 of 40): the selection by the cards' masks, which leaves 31 stock NR-CA rows and 3 stock EN-DC rows out in these runs, does not happen. Whether the converted tables carry masks at all was not read.
+
+**3. From the work lists to the encoders.** Layers kept apart: evaluation (point 1), work list (point 1), builder output, value structure, encoded bytes, decoded message.
+
+*Builder output* (run, `out_probe.py`, `out_cmp.py`). The wrapper `0xc63d6f60` calls `0xc63d2ac0` (work lists) and then `0xc63d6e9c`, which clears and refills a table of 200 buckets of 0x28 bytes at D+0x19a00 (0xe02fd428); each bucket has a list of 74-byte elements: six bytes per band (band minus 1, a type byte, four more), then the number of bands and one more byte. Decoded that far, each element is one set of bands:
+
+| card 513 | elements | of which with an LTE band | difference to stock |
+|---|---|---|---|
+| stock | 39 | 34 | |
+| 77-row control file | 50 | 34 | 13 NR sets added (n1+n8, n1+n78, n28+n41, n7, n20, n66, ...); n41 and n78 alone absent |
+| 78-row candidate file | 50 | 34 | as the control, plus **B3+B7+n78** added and **B7+n78 absent** |
+
+So one layer below the work list the added combination is there, and the two-band B7+n78 element is no longer separate (the stock run has no separate B1+n78 or B3+n78 element either, with B1+B3+n78 present: the builder keeps the larger set). Not decoded: the four other bytes per band, the last byte, the object at D+0x1b6c (5 elements of 70 bytes for stock, 15 with either file).
+
+*The two encoders* (read, then run as far as they go, `enc_run.py`). The handler around `0xc5e83900` calls `0xc63f0288` for UE-MRDC-Capability (PDU number 0x27, value structure at D+0x1b90) and `0xc63ef5a0` for UE-NR-Capability (PDU 0x29, D+0x1b8c). The function names come from the vendor's own messages («Failed to encode UE_NR_Capability PDU», call site `0xc63ef858`). The request handling in front of them (`0xc63d6f84`, which compares the band masks at D+0x98.. with those of block P and re-evaluates) was read and not run; the request is still set by hand.
+
+- *UE-MRDC-Capability:* runs through the fill of 34 combinations in all three cases (the LTE RRC query `0xc5934234`, reached through `0xc65790e4`, is called 34 times; it is answered 1 with empty output, so nothing of the LTE side is in the structure), reaches the vendor's encode wrapper, and the ASN.1 runtime returns -10. The vendor code logs «Encoding failed. Status = -10» for PDU 0x27. **No encoded bytes.** The library's global state (pointer at gp+0x13a3c) is not initialised here; its initialiser was not looked for. Stand-ins added for this path: the memory-pool calls `0xc6356e0c`, `0xc6356c64`, `0xc63571d4`, `0xc6375d94`, and the byte `0xc3908266` set to 1 by hand (an assertion at `0xc65787b8` requires it; meaning not read).
+- *UE-NR-Capability:* logs «Populating [5] NR CA combos» for stock and [10] for either file, then stops in a vendor assertion at `0xc6574808` («Param passed is out of range», value 0, allowed 1 to 6): a field of a 64-byte per-band record that is zero here. Which input fills it was not traced (the message «EFS to LIMIT UL MIMO» printed just before suggests the per-band MIMO data; not checked). **No encoded bytes.**
+
+*Not reached:* any encoded message, hence nothing decodable; the LTE part of the EN-DC combinations; the feature sets; the capability enquiry handler as a whole; card 516 through the builders and encoders.
+
+**4. Stand-ins and hand-set inputs of this round, in one place.** RF bandwidth query: every bandwidth (stand-in). RF-initialised query: 1. Modem feature query `0xc61585fc`: 1 (assumption, unchanged). RF feature query `0xc662421c`: not available. EFS items: all zero. RF band masks and LTE band mask: every band (by hand). Single-SIM mode byte: 1. Requested bands and the four masks at the start of block P: by hand. For the encoders: four memory-pool calls, the LTE RRC query, one mode byte.
+
+**Where this leaves the two files.** No evidence supports writing them to a phone. This round moves the added combination one layer further on the advertising side (present in the builder output, with B7+n78 folded into it) and still does not reach an encoded message. On the validation side nothing changed: card 513 refuses the configuration, card 516 accepts it. Two new reasons for caution are specific: with the string file the selection by the cards' own masks is not applied to any row, and a stock element (B7+n78) changes form.
