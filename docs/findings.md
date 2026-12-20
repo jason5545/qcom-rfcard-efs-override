@@ -1806,7 +1806,7 @@ The two files were meant to cover two things: the radio-resource table lets RF b
 - It picks the RF table by type and by nothing else: `D+0x1cb9c` for MRDC (`0xc63c016c`), `D+0x1cb98` for NR-CA (`0xc63c031c`), `D+0x1cba0` for NR-DC (`0xc63c01f0`). There is no read of the mode byte, and the only settings it reads are the two logging bytes `D+0x19a51` and `D+0x19a52`.
 - It hands that table to `0xc63c1780`. Candidates come from `0xc63db730`, each candidate is fetched with the RF accessor `0xc4998a9c` and compared.
 - With no result it prints «RRCCAP: No RF supported band combo indices found for configured band combo» (`0xc63c0c88`) and returns 0.
-- The caller at `0xc645a428` then prints «LLCDB: Band combo rejected» and returns error `0x15`, unless a flag returned by `0xc5e9fbcc` is set. That flag depends on connection state and was not characterised.
+- The caller at `0xc645a428` then prints «LLCDB: Band combo rejected» and returns error `0x15`, unless a flag returned by `0xc5e9fbcc` is set. That flag depends on connection state and was not characterised. **Followed on 2026-12-20 (next section):** the flag means that no PSCell is configured, and it is 0 while a secondary cell group is being added.
 
 **Two indexes in every container.** This is what the earlier reading missed. A container holds per-band lists of combination numbers twice:
 
@@ -1867,7 +1867,62 @@ NR-CA behaves the same (type 3, the card's NR-CA table, index built by `0xc63d96
 
 **Not established.**
 
-- The flag from `0xc5e9fbcc` that lets a failed validation pass, and the other two call sites.
+- The flag from `0xc5e9fbcc` that lets a failed validation pass, and the other two call sites. **Followed and run, see the next section.**
 - Everything `0xc63bfff4` does after the lookup (MIMO, bandwidth, SRS checks). Only the lookup was run, and its input was built from the file's strings by the vendor parser, not from an RRC message; a real configuration carries the same bands and classes, and `0xc63c34ec` builds its input with band and class only.
 - The band preference was set to all bands. A phone has its own.
 - One firmware build, one card, in an emulator. Nothing was written to a phone.
+
+### The flag that lets a failed check pass: «Pscell not present» (2026-12-20, after the third gate)
+
+The flag left open in the previous section does not open the third gate. It is the answer of the serving-cell getter to «is there a PSCell», it is 1 only when the configuration holds no PSCell (NR radio link failure, or no secondary cell group), and while a secondary cell group is being added the PSCell is written before the check runs. A second release exists for the standalone check; its byte is set to 0 at start-up and no EFS item feeds it. Both were run in the emulator.
+
+**The three call sites of `0xc63b30b8` are two functions.**
+
+| | Function A, `0xc645a34c` | Function B, `0xc645a7c0` |
+|---|---|---|
+| Call sites of the check | `0xc645a410` | `0xc645a8fc`, `0xc645a978` |
+| Called from | the end of the processing of an `SCG_CFG_REQ` (`0xc64591a4`), when the request carries the EN-DC information | the same place, after A (`0xc64591e4`), and three other sites |
+| Checks in EN-DC (connectivity mode 1) | yes | no: it returns 0 before the check when the mode is not 2 |
+| Checks in standalone (mode 2) | not called | yes, when `0xc64608dc` says so |
+| On a failed check | «LLCDB: Band combo rejected», error `0x15`, unless r22 is not 0 | «LLCDB: Band combo rejected», error `0x15`, unless byte `+6` of the LLC settings is not 0 |
+| Vendor's name for the area | «LLCDB_ENDC_PM»: the check also yields the power class of the matched combination | |
+
+The connectivity mode is a byte read through the context (`0xc640eb78`); the vendor's message «Not kicking in ENDC power Management, connectivity_mode (%d) != 1» fixes 1 as EN-DC.
+
+**The flag of function A.** r22 is the return value of `0xc5e9fbcc(out, sub)`, a getter with about 200 callers that fills band, PCI and ARFCN of the serving cell.
+
+- In mode 1 it tail-calls `0xc644df08`, which reads the LLCDB configuration: DB1 is word 4 of the LLCDB data (`0xc644d620`), the cell group is the pointer at `DB1+0xb8`, with the band at `+0`, the PCI at `+2` and the SSB ARFCN at `+4`. It returns 1 with «Pscell not present» when the pointer or the ARFCN is 0, else 0 with «Pscell info found».
+- In mode 2 it reads the camped cell of cell selection instead, and returns 1 when that is not in state 4 or 5.
+- Function A prints the value as `NR_active = (r22 == 0)`, and `populate_ca_combo_info` (`0xc64598ec`), which runs just before A, says what 1 means: «LLCDB: No Pscell configured (RLF or not in ENDC)- skip populating CA combo info».
+
+**Order within one `SCG_CFG_REQ`** (read, not run). The top-level function `0xc6457c24` takes DB1 once and passes it down: `0xc64592b4` (RRCReconfiguration) → `0xc645d260` (cell group configuration) → `0xc64768e8` (the common configuration of the SpCell), which sets the cell-group bit in `DB1+0xa`, writes the PCI to `+2` (`0xc6476990`), and writes the SSB ARFCN to `+4` and the band to `+0` (`0xc64770f8`). These are the fields the getter reads. The same function refuses a PSCell addition without `absoluteFrequencySSB`. `populate_ca_combo_info` and function A come after, at `0xc64590f4` and `0xc64591a4`. So on the request that adds the secondary cell group, the PSCell is present and r22 is 0. The field is cleared on release or abort (`0xc644d38c`, next to «NR5G_RRC_CFG_CONN_REL/NR5G_RRC_CFG_ABORT_ML1»).
+
+**The byte of function B.** `0xc5ecbaec(sub)` returns the per-subscription LLC settings, 0x34 bytes at `0xbdfb9950`. The initialiser `0xc646ecbc` fills them from EFS: `+4` `skip_ota_trans_coherence_check`, `+5` `skip_ul_max_rank_ota`, `+8` `num_rx_cfg`, `+0xc` `endc_pwr_mgt`, `+0x1a` `llc_enable_profiling`, `+0x20` `llc_suppress_aggr_carrier_bw_check`, `+0x30` `skip_ota_as_srs_resource_set`, and others. Byte `+6` is the exception: the initialiser stores the constant 0 there. It is read at many validation failures as «carry on although the check failed». A search of the 768 call sites of the getter found no other store to `+6`; that is a search, not a proof.
+
+**The run** (`out/op12-emu/emu/flag_run.py`, output in `out/op12-emu/flag.txt`). The getter, both functions and the initialiser are the vendor's code. The capability check `0xc63b30b8` is replaced by its verdict, because the check itself was run on the card's tables in the previous section and its input here would have to come from a decoded RRC message. Also stubbed: the mode getter, logging, and six helpers named in the script.
+
+| Run | Result |
+|---|---|
+| Getter, mode 1, PSCell not set | returns 1, «Pscell not present» |
+| Getter, mode 1, PSCell set (band 78, PCI 101, ARFCN 630000) | returns 0, «Pscell info found», the three values come back |
+| A, PSCell set, check says not found | «LLCDB: Band combo rejected», returns `0x15` |
+| A, PSCell set, check says found | goes on to the power-class stage |
+| A, PSCell not set, check says not found | returns 0, with «LLCDB_ENDC_PM (2): … Not kicking in ENDC power Management …» |
+| B, mode 1, check would say not found | returns 0, the check is not called |
+| B, mode 2, check says not found, byte `+6` = 0 | «LLCDB: Band combo rejected», returns `0x15` |
+| B, mode 2, check says found | goes on |
+| B, mode 2, check says not found, byte `+6` poked to 1 | «LLCDB: Band combo rejected», returns 0 |
+| Initialiser with every EFS item reading `0xff` | `+4`, `+5`, `+0xc` become `0xff`; `+6` is 0 |
+
+**What this means.**
+
+- For B7 + B3 + n78 the flag changes nothing. The network adds n78 with an `SCG_CFG_REQ` that carries the PSCell; at the check the PSCell is set, the lookup finds no card combination, and the request is refused with `0x15`. The case the flag covers is a request with no PSCell in it, where there is no NR combination to check.
+- For NR-CA in standalone mode the release is byte `+6`, and nothing in EFS sets it.
+- The conclusion of the previous section stands: the two files do not add a usable NR combination on this phone.
+
+**Not established.**
+
+- The order «PSCell written, then checked» comes from reading the call chain and the three stores. `0xc64768e8` was not run; it needs a decoded `ServingCellConfigCommon`.
+- A writer of byte `+6` outside the patterns searched (a store through a pointer passed on to another function).
+- What the caller does with `0x15`: SCG failure, re-establishment or something else. Several other validation failures in EN-DC are tolerated when the failure manager already has the cell on its list (`0xc6490018`, «misconfig silence»); the rejection in function A does not go through that path.
+- As before: one firmware build, in an emulator, nothing written to a phone.
