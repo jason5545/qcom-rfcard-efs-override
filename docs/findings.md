@@ -1327,6 +1327,8 @@ to an SM8975 phone.
 
 This is a different card format and loading path from the SM8750/SM8850 work above. The inputs were the public PJD110 17.0.0.100(CN01) and CPH2581 17.0.0.100(EX01) OTAs (both `MPSS.DE.5.0-02708-LANAI_GEN_PACK-1`), and a real OnePlus 12 EFS dump supplied separately (1,646 files, card 513, `aa545_cn_dvt`, modem 02491). The firmware and the phone that supplied the EFS dump therefore run different modem builds. No OnePlus 12 was written during this research.
 
+> Correction (2026-12-20, fourth round): `02708` is only the label in the package's `verinfo/ver_info.txt`. The modem binary of both packages reports `MPSS.DE.5.0-02491-LANAI_GEN_PACK-1.60417.299` (`QC_IMAGE_VERSION_STRING` in `modem.b13`, `.b27`, `.b40`; the string `02708` does not occur in any segment). The EFS dump reports `…02491-…1.60417.273`, which is the binary of PJD110 16.0.1.300. So the baseline is the same and the difference is the OEM sub-build, .273 against .299. Wherever this document says «the 02708 modem», read «the 17.0.0.100 modem, 02491 .299». Details in «Versions, a positive control, and the vendor's own initialiser» below.
+
 ### What the firmware and the real EFS contain
 
 - There is no `modem_pr/mcfg/configs/mcfg_ddr/rf/rf_config_*.mbn`. The legacy cards are files such as `modem_pr/so/513_0_0.mbn`; the modem also has old-style `mcfg_hw.mbn` and `mcfg_sw.mbn` containing individual NV items and EFS files.
@@ -2000,6 +2002,8 @@ The encoded UE capability was still not produced. Two things were settled on the
 
 ### The second order run step by step, the LTE table of the card, the listing redone, and the stage before the builders (2026-12-20, third round)
 
+> Point 4 of this section (the evaluation stage «not reproducible», NR-CA elements all at 2, MRDC never evaluated) described an environment that was wrong in two ways found in the fourth round: the per-band NR records were overwritten by hand, and the LTE band mask was empty. See «Versions, a positive control, and the vendor's own initialiser» at the end.
+
 Four points were left open by the second review. Each is taken in turn: what was run, what was read, what is still not known. Scripts are in `out/op12-emu/emu/`, outputs in `out/op12-emu/` (not in version control). Nothing was written to a phone.
 
 **1. The LTE carrier-aggregation table of card 513, and which table decides.** `tools/legacy_lte_ca.py inspect … --records` (output `lte513.txt`): the 84 records have 53 distinct keys, and `7A-3A` is there twice, record 55 `B7A[2];A[1]+B3A[2]` (uplink on B7) and record 56 `B7A[2]+B3A[2];A[1]` (uplink on B3). So for B3 + B7 the three levels are:
@@ -2051,3 +2055,92 @@ Read, not run, between the steps: that the LLC's answer leads the configuration 
 So for «is the added combination advertised»: the path is now known as far as the builders (conversion → evaluation → work lists → builders), the file's table is what the evaluation reads, and what the evaluation decides for B3A + B7A + n78A is not known. The ASN.1 encoding was not reached.
 
 **Where this leaves the two files.** No evidence supports writing them to a phone. In both orders of events that were run, the three bands reach the check and are refused. What is still open: the advertising side (if the combination is not advertised, a network would not configure it; what else the file changes for the stock combinations is a separate question, see point 3), and the parts that were read and not run (the glue between the three steps, ML1, the failure report from NR to LTE). None of the runs has shown a path on which the combination is accepted; that the read parts hold on a phone is not shown either.
+
+
+### Versions, a positive control, and the vendor's own initialiser (2026-12-20, fourth round)
+
+Four things were asked for after the third review: the firmware versions, card 516 as a positive control, a more complete start-up environment, and a first look at stock combinations that may not be advertised. Everything is offline; no phone was written. Scripts are in `out/op12-emu/emu/` and `out/op12-emu/fwtools/`, raw output in `out/op12-emu/` (file names given per point). As before, each statement is marked as run, read, or not known.
+
+**1. Versions (run).** `fwtools/fw_fetch.py` reads a public full OTA without downloading it: the ZIP directory, the payload manifest, and only the install operations that cover the FAT, the directories and the wanted files of the `modem` partition (HTTP range requests; about 6 MB per version for all 34 cards plus `modem.b13`, `modem.mdt` and `ver_info.txt`). The tool was checked against the complete image used so far (same SHA-256 for `513_0_0.mbn` and `modem.b13`). The public source (the list of the ARB checker of Bartixxx32, which queries roms.danielspringer.at) offers twelve PJD110 packages; nine could be read (16.0.0.201 to 17.0.0.100), three had no link (14.0.0.860, 15.0.0.502, 15.0.0.860). The index repository snowwolf725/OnePlus12-fw-repos lists 45 PJD110 versions, but its releases hold boot images only, no modem.
+
+| PJD110 | modem binary (`QC_IMAGE_VERSION_STRING`) | `ver_info.txt` |
+|---|---|---|
+| 16.0.0.201 | 02491 … .271 | 02708 |
+| 16.0.1.300 | 02491 … .273 | 02708 |
+| 16.0.3.500 | 02491 … .282 | 02708 |
+| 16.0.5.702 | 02491 … .283 | 02708 |
+| 16.0.7.200 | 02491 … .285 | 02708 |
+| 16.0.8.300 | 02491 … .289 | 02708 |
+| 16.0.9.400 | 02491 … .292 | 02708 |
+| 16.0.10.501 | 02491 … .293 | 02708 |
+| 17.0.0.100 | 02491 … .299 | 02708 |
+
+So the premise «the EFS is 02491, the emulation is 02708» does not hold: all nine binaries are 02491, and the phone that supplied the EFS (.273) ran 16.0.1.300. An Android version does not name a modem build, and neither does `ver_info.txt`.
+
+*Cards over the nine versions* (`fwcmp.txt`, `fwcmp.json`; `fwtools/fw_compare.py` on the output of the public `legacy_rfcard_parser.py` and of `tools/legacy_lte_ca.py`). Every card file differs from version to version, and so do the raw combination records. Resolved the way the modem's accessor `0xc4998a9c` resolves them (band-group index → the 12 bytes of the group; the words at +0x1c and +0x20 → the 32-byte entry of the array at descriptor +0x10; the word at +0x24 → the 16-byte entry of the array at +0x14), the EN-DC table, the NR-CA table and the LTE CA table of **each of the 34 cards are the same in all nine versions**, in the same order; what changes is the order of the 32-byte array from build to build. (520_1_0 is not read by the public parser; its LTE table is the same in all nine.) The four aa545 cards (510 to 513) have no EN-DC row with B3, B7 and n78 in any version; 513 has 40 EN-DC, 37 NR-CA and 84 LTE CA rows in all nine. Cards with such rows: 502 to 508, 516, 517 (aa549; 12 rows each) and 540 to 542 (aa579; 9 rows).
+
+*Modem code, .273 against .299.* The segments differ in size (`modem.b19`, `.b27`, `.b28`, `.b31` among others; `fw/*/listing.tsv`), so the code is not the same build. The .273 modem (16.0.1.300) was fetched, its CLADE image decoded with that build's own parameters (`emu/clade_273.py`: stream at 0xc4570000, size 0x26a1980, exception areas 0xc6c12000 and 0xc6c6db40, read from its CLADE block) and disassembled, only to compare the functions used here. `fwtools/fn_match.py` normalises each instruction (hexadecimal numbers of four or more digits become X) and looks for the first 14 instructions of a function in the other build. All 23 functions asked for were found once (`fnmatch-273-299.txt`): the validation (`0xc63b30b8`, `0xc63bfff4`, `0xc63c1780`, function A `0xc645a34c`, `0xc6457c24`), the LTE pair (`0xc59b71c4`, `0xc59b7b1c`), the parser `0xc63e35a8`, the conversion `0xc63dcc74`, the index builders, the initialiser, the refresh, the evaluation and the work-list wrapper; 22 are equal over the 400 lines compared (or their whole length), the accessor `0xc4998a9c` over its whole length. Limit of this comparison: constants of four or more hexadecimal digits are masked, so a changed structure offset above 0xfff would not show; nothing was run on the .273 image.
+
+*Other settings.* Between 16.0.1.300 and 17.0.0.100 the partition gains 18 carrier files and loses one; 167 files change size, among them the Chinese `mcfg_sw.mbn` files (CMCC, CT, CU). Their contents were not compared.
+
+**2. Card 516 as a positive control (run).** `emu/cardsel.py` takes the card by hardware id from the 17.0.0.100 files (same firmware as the emulated modem); `emu/pos_run.py <hwid>` runs the same inputs for any card (`pos-513.txt`, `pos-516.txt`). All earlier scripts name 513 through `vld_ctx.card513()`; the tables they use are the descriptors inside that card file, nothing else is tied to 513.
+
+| input | 513 | 516 |
+|---|---|---|
+| rows named DC_B3A+B7A_n78A in the table | none | 414, 418 |
+| index of the EN-DC table (vendor builder) | 40 rows, 46,937 instructions | 973 rows, 1,062,092 instructions |
+| LTE-side query `0xc63c34ec`, B3A+B7A / B7A+B3A | 0 / 0 | 1 / 1 |
+| `0xc63b30b8`, B3A + n78A | 1 | 1 |
+| `0xc63b30b8`, B3A+B7A + n78A / B7A+B3A + n78A | 0 / 0 («No RF supported band combo indices found») | 1 / 1 |
+| `0xc63b30b8`, B1A+B7A + n78A | 0 | 1 (rows 63, 65) |
+| `0xc63b30b8`, B7A + n41A (in neither table) | 0 | 0 |
+| function A with the list of step 2 (B3 then B7) | returns 0x15, 3,409 instructions | passes to the power-class stage, 34,657 |
+| function A with the list of step 2 (B7 then B3) | returns 0x15, 3,453 | passes, 41,358 |
+
+So with a stock card that has the combination, the same vendor code with the same hand-written inputs accepts what it refuses with 513; and it still refuses a combination that 516 does not have. The refusal with 513 comes from the table, not from the environment. The hand-written parts are the same as in `seq_run.py` (LTE configurations, PSCell, NR record); step 1 → 2 → 3 are still three separate calls.
+
+**3. Start-up environment (run, with the stand-ins listed).** Two errors of mine were found first.
+
+- *The per-band NR records were overwritten.* The vendor index builders create them themselves (`rec_probe.py`: 13 records for 513 after the two builders, in the order n78, n40, n41, n77, n1, …). `eval_run.py` and `eval2_run.py` wrote band numbers in sorted order into the `+0xa0` field of those records and built the NR band list by hand. The records then no longer matched their own contents. «All NR-CA elements at 2» came out of that environment.
+- *The parsed lists were placed 8 bytes too high.* The refresh hands the conversion the lists at C+0x19a40 (MRDC), C+0x19a48 (NR-CA), C+0x19a50 (NR-DC). `vld_ctx.LISTS` has D+0x19a40 and so on (D = C + 8). Earlier runs gave the parser and the conversion the same pointers themselves, so their results stand; as soon as the vendor code picks the lists itself the EN-DC list is taken for the NR-CA list. `cap2_run.py` uses the true places.
+
+«MRDC evaluated 0 times» had this cause: the evaluation `0xc63dec48` walks the LTE bands of the request (count at block P +0x2d0) and then every LTE band that has an index list and is set in the LTE band mask at D+0x158; both were empty.
+
+*What now runs as the vendor wrote it* (`emu/boot.py`, `emu/cap2_run.py`):
+
+1. the whole context initialiser `0xc5e80030` from its entry to its end (0xc5e80794): 300,291 instructions with 513, 7,423,136 with 516. It sets every pointer, walks the RF tables (`0xc63b1098`), builds the indexes and the per-band records, and allocates the per-band-group tables (`0xc63aef80` with its «first time» argument; without that call the refresh stops in a vendor assertion);
+2. with a file: the parser `0xc63e35a8`;
+3. the refresh `0xc63b5ce4` (called by three handlers), which converts the three lists itself and copies the RF band masks;
+4. the four functions of the handler `0xc5e865e8` in its order: `0xc63d2b70` (settings compared with the saved ones; a difference sets «re-evaluate everything»), `0xc63de7e4` (band lists of the request), `0xc63dea4c` (NR band list from the per-band records), `0xc63dec48` (evaluation);
+5. the work-list wrapper `0xc63d6f60`.
+
+*Replaced by a constant* (each named in `boot.py`): the RF feature query `0xc662421c` (answers «not available»), `0xc63f1f94` (answers 1; it was taken for the RF table fetch and is a larger routine that fills a settings block at D+0x178 — a stand-in that should be removed), the device-settings reader `0xc63af200`, `0xc63a9df4`, the modem feature query behind `0xc61585fc` (reads hardware data that is not in the image; answered 1, an assumption), the lock, timer and message helpers, the policy-manager query `0xc656c49c` at the end, and the stand-ins of `vld_ctx` (among them `0xc5e88a84`, answered 1 since the first runs, which sits on the path that asks for a band's bandwidths). *Set by hand:* the RF tables (the descriptors copied from the card file), the RF band masks in the second context block (every band), the LTE band mask that LTE RRC supplies (`0xc63adad8`, every band), the band preference (every band), the three flag bytes of the refresh (all 1), and every EFS item at zero.
+
+*Results* (`cap2-*.txt`). The status byte is counted per index element; the LTE-side element of an EN-DC combination is the one that gets a value.
+
+| run | table the evaluation is handed | EN-DC combinations by status of the LTE-side element | EN-DC work list after the wrapper |
+|---|---|---|---|
+| 513, no file | card (11 calls of `0xc63df0ec`, type 2) | 37 at 1, 3 at 3 (B1A+B3A+n78A twice, B1A+n78A) | 37 |
+| 513, 77-combination control file | converted, 40 rows | 40 at 1 | 40 |
+| 513, candidate file (78) | converted, 41 rows | 41 at 1, among them B3A+B7A+n78A (row 40) | 41, row 40 among them |
+| 516, no file | card (23 calls) | 548 at 1, 148 at 2, 277 at 3 | not run with a request |
+
+The work list is filled only when a list of requested bands is present (C+0x1ba0, C+0x1ba4) and the four band masks at the start of block P are set; both were set by hand (every band named in the tables), as a capability enquiry would leave them. Without them the wrapper leaves the lists empty, which is what the third round saw.
+
+For 516 the rows with B3, B7 and n78 split: B3C+B7C+n78A, B3A+B3A+B7A+n78A and B3A+B7A+B7A+n78A are at 1; B3A+B7A+n78A, B3C+B7A+n78A and B3A+B7C+n78A are at 3. The three rows at 3 of card 513 have the same shape (B1A+B3A+n78A beside B1A+B3C+n78A; B1A+n78A beside B1A+n78C): a combination that another row contains. That 3 means «covered by a larger row, not listed on its own» fits all of these; it is an inference from the outputs, the code that sets 3 was not read. What 2 means is not known.
+
+So one stock control now passes on this path: the stock EN-DC combinations of 513 reach status 1 and the work list through the vendor's code. With the candidate file, the added combination is treated like the 40 others of the file: status 1, and in the work list. With the file, the three rows that were at 3 are at 1 as well, so the file changes what the evaluation decides for stock combinations, not only what it adds.
+
+*Not reached.* The NR-side elements and all NR-CA elements stay at 0: `0xc63dea4c` returns an empty NR band list, because the bandwidth masks in the per-band records (+0x20 of each record, per subcarrier spacing) are zero here (`bw_probe.py`, `bw_probe2.py`: the accessor `0xc63aa424` returns 0 for n78, n1, n41). They come from a query path that was replaced by a constant (`0xc5e88a84`). The three builders are each called once by the wrapper; what they write was not read (the reader in `bld2_run.py` is not validated and is no longer used). The ASN.1 encoding was not reached. The capability enquiry itself (the handler around `0xc5e85938`, which receives the LTE band list and the flags from LTE RRC) was read in part and not run. LTE/NR message hand-over is as in the third round.
+
+**4. Stock combinations that may not be advertised (first look).** Nothing here shows a combination being filtered; these are the places where the outcome can be decided, and how far each can be checked offline.
+
+- *Status 3 on the card's own rows* (513: three rows; 516: 277 of 973). If the inference above holds, these are advertised through the larger row and are not «lost». To be verified: read the code that sets 3, or compare with a capability log of a phone.
+- *Status 2* (516: 148 rows, all with two NR bands, e.g. B1A+n3A+n77A). Not known; pending.
+- *The inputs the evaluation and the work lists depend on:* the band preference (block at D+0x1cc08), the RF band masks, the LTE band mask and the LTE band list from LTE RRC, the requested bands of the enquiry, EFS items (all zero here), the settings compared by `0xc63d2b70`. Each can now be varied in `cap2_run.py`; none was varied in this round except the request (absent / every band).
+- *The per-PLMN lists* (`plmn2cacombos_*.mdb`, first section of this chapter) and the carrier `mcfg_sw.mbn` files, which changed between versions: not run through any code here.
+
+Nothing in this round shows which stock combinations a real phone leaves out. Pending, not «filtered».
+
+**Where this leaves the two files.** No evidence supports writing them to a phone, and this round adds a reason for caution rather than removing one: on the advertising side the added combination now gets as far as the EN-DC work list like a stock one (LTE-side evaluation only, request set by hand), while on the validation side every run still refuses it with card 513 and accepts it only with a card that has the row. If both hold on a phone, the combination would be offered and then refused when configured. Neither the final capability message nor the behaviour after the refusal has been observed.
+
