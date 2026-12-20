@@ -1942,3 +1942,46 @@ A review of the two sections above (a second model, asked by the owner) found th
 - After a refusal by function A the LTE side has «Received NR5G_RRC_CFG_STAT_UPD_IND(status:%d) FAILURE due to validatn from NR5G-RRC, Triggering RLF»: the text of the message, its condition was not read.
 
 **Where this leaves the two files.** There is no evidence that supports writing them to a phone: on the path that was analysed the modem refuses the combination. There is also no proof that they fail on every path. The second order above, the LTE-side combination handling and the encoded capability (previous sections) are the three things still open offline.
+
+### The second order of events, and the outer check functions run (2026-12-20, after the review)
+
+Two things were done for the open points of the previous section. The outer functions of the check were run as they are, so that the vendor code picks the table: it hands the card's MRDC table to the lookup, with and without the file's tables, from both entry points. And the LTE side was read for the order «EN-DC first, LTE SCell later»: at the moment the SCell is added no check was found that sees the three bands together, but the next `SCG_CFG_REQ` carries the LTE band list into the check that was run, and that one refuses B3 + B7 + n78.
+
+**Run: the two entry points** (`out/op12-emu/emu/mid_run.py`, output `out/op12-emu/mid.txt`). The context is the one of the third-gate section (card 513, index [0] built by the vendor code). A probe at the entry of the lookup `0xc63c1780` records the table argument and the key; it changes nothing.
+
+- `0xc63c34ec` is what the LTE side reaches through `0xc63b7634` («Checking if LTE combo is part of Supported MRDC combo»). Input: the configured LTE bands (a count byte, then band, DL class, UL class per band; A = 1). It reads `D+0x1cb9c` itself (`0xc63c35b4`).
+- `0xc63b30b8` → `0xc63bfff4` («RRCCAP_BC_VLD») is what `nr5g_rrc_llcdb.c` calls for an `SCG_CFG_REQ`. Input: the same LTE list and an NR record. The record was worked out from the function's own log lines (`0xc63c1370`) and from `0xc63bf9c0`: number of bands at `+3`, 0x32c bytes per band from `+4`; in a band, band − 1 at `+0`, six DL class slots from `+2`, six UL class slots from `+0x18`, `num_ul_cc` at `+0x28`, `num_dl_cc` at `+0x29`, DL carriers of 0x20 bytes from `+0x2c` (max MIMO `+2`, num_rx `+3`, bandwidth in MHz `+8`), UL carriers from `+0x1ac` (max MIMO `+1`, num_tx `+2`, bandwidth `+8`, full-power mode `+0xc`, 3 = not configured).
+
+| Input | Mode 0 (card only) | Mode 1 (after the 78-combination file is parsed and converted) |
+|---|---|---|
+| LTE query: B3A | 1, «Match with MRDC combo» | the same |
+| LTE query: B7A | 1 | the same |
+| LTE query: B1A + B3A | 1 | the same |
+| LTE query: B3A + B7A, B7A + B3A, B1A + B7A | 0, «No RF supported band combo indices found for configured band combo» | the same |
+| `SCG_CFG_REQ` check: B3A + n78A | 1 (25,552 instructions) | 1 |
+| B7A + n78A | 1 | 1 |
+| B1A + B3A + n78A | 1 | 1 |
+| B3A + B7A + n78A (PCell B3), B7A + B3A + n78A (PCell B7) | 0, «No RF supported …» (3,347 and 3,391 instructions) | 0, the same |
+| B7A + n41A | 0 | 0 |
+| Table handed to the lookup, every row | the card's MRDC table | the card's MRDC table |
+
+Set by hand or stubbed, beyond the third-gate set-up: the second context word `C+4` (the function only requires it to be set); the failure report `0xc63aafbc`; the LTE feature-set check `0xc59ba3c8` that `0xc63c34ec` calls back into the LTE side for a match (returns 1); in the NR record, DL MIMO and num_rx are left at 0, because with a value the MIMO check («MIMO_VLD: DL MIMO not supported») needs more of the record than was worked out. So for the three stock rows «1» means: found and nothing in the checks that ran objected.
+
+**Read: what the LTE side does when an SCell is added while EN-DC is up.**
+
+- The query to NR is a fallback. `0xc5998b08` first takes the LTE carrier-aggregation combinations (`0xc590f2ac` → `0xc590e92c`, «RRC_CA: num_combos extracted from db») and validates against them (`0xc5998cd4`, «Using combo at idx: %d for validation and cfg»). Only when that fails does it call `0xc5934404` («RRC_CA: Check if combo is valid in MRDC»), which fills the LTE band list (`0xc59b79cc`) and jumps into NR at `0xc63b7634`. A positive answer is stored at `+0x1cf2` of the LTE configuration.
+- The post-processing in `lte_rrc_llc.c` (`0xc5ce4730`) chooses: when `0xc59f8674` is 0 or `0xc593fbb0` is not 0, «LTE SA MIMO validation» (`0xc59ab4f4` → `0xc5998b08`); otherwise, when the procedure type byte is `0x11`, «Post Process reconfig OTA with STAT UPD IND MRDC combo» (`0xc59b6d7c`, against the list NR returned with its status indication); otherwise nothing. The meaning of the two getters was not read; by position `0xc59f8674` is the EN-DC state.
+- An `SCG_CFG_REQ` is not sent for an SCell alone (previous section, `0xc593f5dc`).
+- An `SCG_CFG_REQ` carries the LTE bands («SCG CFG Req: Populated with %d LTE Bands», «[SCG CFG REQ]  PCELL: band_info_list[0] … No CA cfgd»), and function A passes that list (`+0xaa8` of the request) to `0xc63b30b8`.
+- After a refusal the LTE side has «Received NR5G_RRC_CFG_STAT_UPD_IND(status:%d) FAILURE due to validatn from NR5G-RRC, Triggering RLF» and «SCG_CFG_CNF failure, treat as success to complete the reconfig and Trigger 4G RLF».
+
+**What this means for the second order.** With B3 + n78 up and B7 added as an LTE SCell: B3 + B7 is a stock LTE pair (the card has routes for B7 next to B3), so the LTE validation has no reason to ask NR, and no `SCG_CFG_REQ` is sent. Nothing found at the RRC level stops the SCell. The combination then lives until the next `SCG_CFG_REQ`: any reconfiguration that carries an NR message or changes a bearer. That request brings B3 + B7 with n78 to the check that was run above, the check finds nothing in the card's table, and the LTE side answers a refusal with a radio link failure. So this order does not make the combination usable either; it moves the refusal from the addition to the next NR-related reconfiguration, and the cost of the refusal is a dropped connection.
+
+**Not established.**
+
+- Whether ML1 or the baseband resource manager refuses the SCell first (`lte_rrc_llcdb_nr5g.c` has «LTE_CPHY_DEDICATED_CFG_REQ pre-validation failed through ML1's API» and the «LLCDB_BBRM» calls). That is the RF side, where the radio-resource table of the first file applies.
+- The LTE combination table of card 513 was not parsed here; «B3 + B7 is stock» rests on the route table.
+- How soon a network sends the next NR-related reconfiguration. It decides how long the combination would live, not whether it is refused.
+- The failure manager («Cell already blacklisted … is_endc», «CAP: Current serving CELL is ENDC blacklisted») after repeated refusals was not followed. If it bars EN-DC on the cell, a refused added combination could cost the stock EN-DC there as well.
+- The LTE list and the NR record were written by hand in the format the functions read; they were not produced by the LTE code or by `populate_ca_combo_info`.
+- Nothing was written to a phone.
