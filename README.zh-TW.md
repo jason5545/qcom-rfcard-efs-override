@@ -30,6 +30,7 @@ Roosted 在 OnePlus 15 上也看到同樣的狀況：缺的組合多半不像是
 
 - 用這些工具只在一支手機、一個韌體版本、一張 RF card（0542）上測過，其他機型可能不同。
 - 國行硬體刷國際版 ROM（CPH2747，OxygenOS 16）的 OnePlus 15 也實際可用：卡 0305，12/18 用 [RFCard Studio](https://github.com/jason5545/rfcard-studio) 1.4.9（產生的檔案跟這些工具逐位元相同）寫入，LTE CA 139 → 1179，EN-DC 76 → 543，NR-CA 105 → 1220。待解：國行 ROM（PLK110）在中國移動 SA 連不上 n41。
+- 國行 OnePlus 13（PJZ110，卡 0542 不分 B28）的 28B（B28 上半段）：板子上沒有 28B 雙工器，所以讓 28B 收發都走 28A 自己的元件（`res_subband.py --keep-28a --28a-port`，RFCard Studio 1.4.6；新路徑的校正由 `oem_nvbk_patch.py` 寫進靜態 NV 備份）。兩根天線都收得到台灣大的 9560。細胞把隨機接取放在 28A 濾波器涵蓋的那一段時，9560 的上行就能通。12/18～12/20 日常使用沒有鎖頻：主載波落在 B1、B3 或 NR SA，9560 配成次載波，RSRP、RSRQ 都正常。只鎖 B28 時，9560 在 13 個細胞（9 個 eNB）當過主載波，只有一個不通（PCI 429，它的隨機接取在 28A 範圍外）。只鎖 B28 速度只有 10～20 Mbps 左右，屬於實驗設定，不是日常用法。細節見 docs/findings.md 的「9560 on 28A's own part」「Daily use」。
 - 另外在 OnePlus 15（61 張卡）和 OnePlus 15R／Ace 6T（20 張卡）的韌體上離線跑過，每張卡輪流當底卡，每份產出都通過檢查，沒有寫入手機。OnePlus 16（SM8975，PYB110）的韌體也跑過（10 張卡）：它的路由描述子從 12 位元組改成 10 位元組，由 `tools/rf_descriptor.py` 讀（docs/findings.md 的「SM8975」）。POCO F8 Ultra／Redmi K90 Pro Max（myron，SM8850）的韌體也跑過：34 張卡，國行韌體是 33 張。
 - 已證實：數據機會讀 EFS 的這一對檔案、接受修改過的 res、**宣告**新增的組合，網路也會**排到**：那支 OnePlus 15 在中華電信聚合了 B7 + B7 + B3 + B3，原廠 0305 沒有這個組合。
 - `res_twca_routes.py` 擴充路線表的做法是從結構推出來的（findings 第 3 節）。路線取自其他卡（可以一次給好幾張），再換成本卡自己的資源；那些卡的 RF 前端跟這支手機不完全相同。
