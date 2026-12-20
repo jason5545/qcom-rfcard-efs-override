@@ -2215,3 +2215,65 @@ So one layer below the work list the added combination is there, and the two-ban
 **4. Stand-ins and hand-set inputs of this round, in one place.** RF bandwidth query: every bandwidth (stand-in). RF-initialised query: 1. Modem feature query `0xc61585fc`: 1 (assumption, unchanged). RF feature query `0xc662421c`: not available. EFS items: all zero. RF band masks and LTE band mask: every band (by hand). Single-SIM mode byte: 1. Requested bands and the four masks at the start of block P: by hand. For the encoders: four memory-pool calls, the LTE RRC query, one mode byte.
 
 **Where this leaves the two files.** No evidence supports writing them to a phone. This round moves the added combination one layer further on the advertising side (present in the builder output, with B7+n78 folded into it) and still does not reach an encoded message. On the validation side nothing changed: card 513 refuses the configuration, card 516 accepts it. Two new reasons for caution are specific: with the string file the selection by the cards' own masks is not applied to any row, and a stock element (B7+n78) changes form.
+
+### What has to be added, tested by adding it: rows grafted into the card's table (2026-12-20, sixth round)
+
+The owner's question for this round: now that the vendor code runs in an emulator, can it say how a combination is added? The earlier rounds changed the two EFS files and left the card as it is. This round changes the other side: rows are added to the card's own combination table as the modem sees it, and the vendor's check, evaluation, work list and builders are run on that. With such a row the modem accepts and lists B3A + B7A + n78A without any `cap_band_combo_v2`. So what has to be added is known and tested in the emulator; where it has to be is the signed card, and this round found nothing in EFS that puts a row there. Everything is offline; nothing was written to a phone.
+
+**The graft** (`out/op12-emu/emu6/gcard.py`). The combination array of card 513's EN-DC table (40-byte records) is copied to the end of the card image with the new records appended, and the table descriptor is pointed at the copy (count at `+0` and `+0x4c`, array at `+4`; for a new band group the same with the 12-byte array at `+8` and its count at `+0x5c` and `+0x60`). This is the table as the modem would have it after loading such a card. It is not a loadable card: the ELF segments are not extended and nothing is hashed or signed. A row is written like its stock neighbours: band-group indexes ended by `0xffff`, flags `0x33`, number of band groups, then the three words at `+0x1c`, `+0x20`, `+0x24`.
+
+| Variant | Rows added |
+|---|---|
+| a | the two rows card 516 has (its 414 and 418): uplink on B3 `[30, new, 12]` with one new band group (B7A without uplink, copied from 516's group 229), and uplink on B7 `[51, 33, 12]` from 513's own band groups; masks 24 / 2 as 34 of the 40 stock rows have them |
+| b | the uplink-on-B7 row alone (no new band group) |
+| c | as b, but the first mask index is 23 (a mask with no bit of the enabled set) |
+| d | as b, but the first mask index is 2 (the empty mask) |
+| n | NR-CA table: n7A + n78A `[3, 15]`, written like the stock row 8 (n3A + n78A: flags `0x833`, masks 19 / 2) |
+
+**Runs** (`g_gate.py`, `cap3_run.py --filter`, `out_probe.py`, `g_nrca.py`, all through `g.py`; outputs `gate-513*.txt`, `cap3-513+*-filter.txt`, `outprobe-513+*.txt`, `outcmp-g.txt`, `gnrca-513*.txt` in `out/op12-emu/`). The vendor's whole initialiser builds index [0] from the grafted table itself (boot 306,656 to 309,539 instructions against 304,709 for stock). No string file is loaded; the mode bytes stay 0.
+
+| Card table | `SCG_CFG_REQ` check `0xc63b30b8`, uplink on B3 | uplink on B7 | Status of the added row(s) | EN-DC work list | Builder output |
+|---|---|---|---|---|---|
+| stock 513 | 0, «No RF supported band combo indices …» | 0 | – | 37 | 39 elements |
+| a | 1 (16,617 instructions) | 1 (16,672) | 1, 1 | 39, both rows in it | 40 elements: both B3 + B7 + n78 elements (one per uplink), the separate B7 + n78 element gone |
+| b | 0 | 1 | 1 | 38, the row in it | 39 elements: one B3 + B7 + n78 element, B7 + n78 gone |
+| c | 0 | 1 | 2 | 37, not in it | not run |
+| d | 0 | 0 | 2 | 37, not in it | not run |
+
+- The stock controls keep their answers in every variant (B3A + n78A, B7A + n78A, B1A + B3A + n78A: 1; B1A + B7A + n78A, B7A + n41A: 0), and the stock rows keep their statuses (37 rows 1, 3 rows 3).
+- The LTE-side query `0xc63c34ec` answers 1 for B3A + B7A in both orders with variant a, and only for B7A + B3A with b (stock: 0 for both).
+- The check gives the same verdicts when the capability sequence (refresh, `0xc63d2b70`, the two list functions, the evaluation) is run before it (`gate-513*-eval.txt`).
+- NR-CA, variant n: the lookup `0xc63c1780` finds n7A + n78A with the uplink on n7 (the new row 37) and not with the uplink on n78; stock finds neither. Its status is 2 and it is not in the work list, exactly like its stock sibling n3A + n78A in this environment (the enabled NR-CA mask here is {2, 55}, which is probably not a phone's; fifth round).
+
+**What a row needs, as far as these runs go.**
+
+- One row per uplink arrangement. The uplink-on-B7 row does not serve a configuration with the uplink on B3, in the check or in the LTE-side query.
+- A first mask that is not empty, for the check: the lookup compares the row's first mask with a mask that had all 256 bits set in every run, before and after the capability sequence (which mask that is on a phone was not read). Variant c passes the check and d does not.
+- A first mask that shares a bit with the enabled mask of the type, for being advertised: c and d get status 2, as the rule of the fifth round predicts, and stay out of the work list.
+- Band groups: the card's existing ones are enough for the uplink-on-B7 row; the uplink-on-B3 row needs a B7 group without uplink, which 513 does not have.
+- The flags word, the third word and the `0x40` bit that separates otherwise equal band groups were copied from the neighbours and not varied.
+
+**The vendor's name for the masks.** `rf_endc_band_combos_algorithms.cpp` has «rfm_get_band_combo_info: env_mode_mask_idx %d or env_mode_subset_mask_idx %d exceed». A combination record has two mask indexes that behave as that message names them: the one at `+0x1c` is compared with the enabled set, the one at `+0x20` marks a row as contained in a larger one. So the bits are envelope modes in the vendor's terms (that the first index is `env_mode_mask_idx` and the second the subset one is my reading from their roles; the function was not read, and what an envelope mode is physically is still not known). That file's eight messages are all getters; nothing in it builds combinations.
+
+**Still no unsigned source for such a row.** Looked at again this round:
+
+- *Callers* (searched in both listings). The three functions that fill index [0] (`0xc63d8b6c`, `0xc63d9634`, `0xc63d9aa8`) are called from the walk over the RF table only (`0xc5e88ec8`, `0xc5e88f50`, `0xc5e88f7c`). The walk `0xc63b1098` is called from the initialiser and from `0xc5e827f8` and `0xc5e842b0`; the RF table fetch `0xc63f1f94` from the initialiser and `0xc63b1dec`. The low-priority listing has no call to any of them.
+- *EFS items* (`g_efs.py`, `gefs-513-01.txt`, `gefs-513-ff.txt`). During the initialiser as emulated the NR RRC item store is asked for four items (`cap_add_bw`, `cap_disable_bw_limit`, `cap_limit_bw`, `rqos_config`) and during the check for none. With every item reading as bytes of `0x01`, and again `0xff`, the boot takes 304,527 instructions and the three verdicts are unchanged (B7A + n78A 1, B3A + B7A + n78A 0 for either uplink). This is a narrow search: the device settings reader `0xc63af200` is replaced in this set-up, so items that reach the context through it were not varied.
+- *Other cards of the same firmware.* 511 and 512, the two that carry all 15 RFFE parts of the phone by the rough search of the first section, have no EN-DC or NR-CA combination that 513 lacks (40 / 34 and 40 / 35 rows). The cards that have B3A + B7A + n78A are 502 to 508, 516, 517 and 540 to 542.
+- *NV 28874 (LTE carrier aggregation), located and read, not run.* `0xc46572a4` reads three RF NV items from a table and hands each to `0xc4657230`, which sends item `0x70ca` to `0xc4657154` (`rflte_nv_populate_ca_bw_class_combo_nv`). That function counts and parses the item (`0xc4669c18`, `0xc466949c`) into the LTE common NV table (pointer at `gp+0x7b94`): a copy of the item at `+8`, its size at `+0xc`, the parsed structure at `+0x10`. All 58 loads of that pointer are in the RF LTE NV code (`0xc4655d3c` to `0xc46690cc`), and the only read of `+0x10` found within six instructions of a load is the «already populated» test at `0xc465718c`. So the item is read and parsed when present, and no reader of the result was found. That is a search by pattern; a reader that takes the address by arithmetic would not show.
+
+**One thing that did not reproduce.** After the capability sequence the LTE-side query `0xc63c34ec` returns 0 in 109 instructions for every input, stock rows included: it leaves early when the 8-byte value at `D+0x1cb78` is 1. What sets that value was not read. The LTE-side results of this and the earlier sections are therefore for the state before that sequence.
+
+**What this means.**
+
+- In the emulator a card row is sufficient for both halves on the RRC side: the configured combination is accepted and the combination is advertised as far as the builder output. The string file is not needed for it. The two-file recipe lacks exactly this row.
+- The removal of the separate B7 + n78 element happens with a card row as it does with the string file, so it is what the builders do when a larger row with the same bands is in the work list, as with B1 + n78 and B3 + n78 on the stock card.
+- The row has to be in the table the RF driver hands to NR RRC, and that is the card's, which is authenticated (see «Rebuilt legacy cards and the DLFS loader»). For this phone the answer to «how is it added» is therefore: by a row in a card the loader accepts, plus a route (the EFS route table of the first file, or the card). No evidence supports writing the two files to a phone, as before.
+
+**Not established.**
+
+- Anything on a phone. The enabled masks of a phone, hence which stock or added rows it would advertise.
+- The RF side of a grafted table: routes, the bandwidth table, and what RF itself does with a combination record (`rfm_get_band_combo_info` checks the two mask indexes against a count). Only NR RRC was run.
+- The encoders stop where they stopped in the fifth round, so there is still no encoded capability for any case.
+- The LTE carrier-aggregation table of the card was not touched; whether LTE B3 + B7 with the layers a network would use is in it was not rechecked here.
+- Row fields other than the band groups and the first mask were not varied. The NR-CA variant was run through the lookup and the evaluation only.
