@@ -1534,7 +1534,7 @@ The public repositories of the three authors of `jason-akw/qcom-rfcard-mbn-parse
 
 **What consumes the configured tables.** Each capability container (MRDC, NR-CA, NR-DC) has a mode byte (`+0x7e5`, `+0x7e0`, `+0x820` of the three containers). The build from the card at start-up sets it to 0 (`0xc63b1588`); `0xc63dcc74` sets it to 1 when the configured list has entries (`0xc63dce5c`), and `0xc63da10c`, called before the three conversions, clears it. The builders read it: `0xc63d6144` takes a combination from the card's table with `0xc63fba38` when the byte is 0 and from the configured table at `+0x198ec` with `0xc63fba44` / `0xc63fbd4c` when it is 1, and then indexes the per-band-group array that the conversion sized from the configured table. `0xc63d35d4` and `0xc63d67f8` are the same for the other two types. So with `cap_band_combo_v2` present the capability is built from the file's combinations. On this path (parse in mode 0, conversion, builders) nothing compares a combination with the card's tables, and the envelope check is not called. The 0xB826 logging function (`0xc5e860b0`, `nr5g_rrc_log.c`) confirms the two sources: it logs the card's tables as «Band combos read from RF» and these tables as «Band combos read from efs cap_prune».
 
-This is a static reading of one firmware build. It says that a combination listed in the file is advertised whether or not card 513 has it; it has not been run. When the network later configures a combination, `0xc63c1780` looks it up with `0xc63db730`, which searches the indexes of the same containers, so the lookup follows whichever table the container was built from. One of its callers (`0xc63c34f0`, «Checking if LTE combo is part of Supported MRDC combo») then reads a combination from the card's table pointer at `+0x1cb9c`; whether that is right for a container in mode 1 was not followed.
+This is a static reading of one firmware build. It says that a combination listed in the file is advertised whether or not card 513 has it; it has not been run. When the network later configures a combination, `0xc63c1780` looks it up with `0xc63db730`, which searches the indexes of the same containers, so the lookup follows whichever table the container was built from. **Corrected on 2026-12-20 (last section): it does not. Each container has two indexes, and this lookup reads the card's one whatever the mode byte says.** One of its callers (`0xc63c34f0`, «Checking if LTE combo is part of Supported MRDC combo») then reads a combination from the card's table pointer at `+0x1cb9c`; whether that is right for a container in mode 1 was not followed.
 
 **Exact layout of the radio-resource table.** All integers are little-endian. «skipped» bytes are read past or read and discarded by the parser.
 
@@ -1707,7 +1707,7 @@ Changed:
 Open, in this order of weight:
 
 1. *The 77 are unchanged as strings, not as capabilities.* **Answered on 2026-12-20, see the next section: the records are rebuilt with fixed defaults and differ from the card's in 140 of 143 band groups.** A component of a stock combination is a 12-byte group, and a string carries only band, bandwidth class, bandwidth and layers. On 513, 11 of the 44 component strings stand for two different groups (ten differ in `num_tx_meeting_combo_pc`, `n78C…` in `srs_carrier_hop`), and every one of the 77 combinations has a non-default value in a field no string can express (`srs_tx_switch_type` 1, 3, 4, 7; `num_tx_meeting_combo_pc` 0, 1, 2; `max_scs`; `ul_qam_cap_index`; field names are those of the newer card format). What the conversion fills in for these when the list comes from the file was not traced. Until it is, writing even the 77 baseline strings may alter what the phone advertises for stock combinations, and the phone check has to compare the UE capability of the 77, not only their presence.
-2. *The check at `0xc63c34f0`* (card table pointer `+0x1cb9c` with a container built from the file) is still not followed.
+2. *The check at `0xc63c34f0`* (card table pointer `+0x1cb9c` with a container built from the file) is still not followed. **Followed and run on 2026-12-20, see the last section: it reads the card's table through the card's index, and so does the validation of every configured combination.**
 3. *Transitions.* Going from B7 + n78 (n78 on receivers 7/8) to the candidate moves n78 to receivers 5/6 while B3 takes receiver 8. Stock does the same on this card (`DC_3A_n78A` has n78 on 7/8, `DC_3A-1A_n78A` on 5/6), so there is precedent, and the alternative assignment has the mirror problem when n78 is added to LTE `7A-3A`. What the modem does during the move was not looked at.
 4. *Dual SIM.* `rfc_dsda_alloc_get_next_option` has its own «Searching EFS CA LUT» messages and a key with a subscription ID, so the table is in play there too. A first phone test should be with one SIM.
 5. *Blind test.* 240 of the 1,280 sampled targets have a stock answer inside a retained four- or five-band route, which makes them easier than the 513 case; the column «receivers included» compares paths and the first word, not layers or the last word. And on 513 the B3 – n78 pair is backed only by the two `DC_1A-3A_n78A` routes, through a superset of RX paths.
@@ -1796,3 +1796,78 @@ A firmware message names the SRS switch types as a bit list, «[t4r4|t1r4-t2r4|t
 **The replacement is per type.** The conversion is called once per list, and for an empty list it writes the mode byte back to 0, which is the card. Run with a file that holds only the 41 strings with an LTE band (the 40 stock EN-DC strings and the added one): the parser reports 41, the lists are MRDC 41 and NR-CA 0, the MRDC conversion sets its mode byte to 1 and the NR-CA conversion sets its own to 0 and builds nothing. So a file without NR-only strings leaves the 37 NR-CA combinations, standalone included, to the card with every field as it is, and only the 40 EN-DC combinations are rebuilt. That file is `out/op12-rr-sim/cap_band_combo_v2.endc-41` (1,309 bytes, SHA-256 `476a0b2e1b441ffc56ab7f02f35d8754761756cbfcf5461a13a2da2e631c10a2`). It narrows the effect; it does not remove it, and EN-DC is what a non-standalone network uses.
 
 **Not established.** What the differing fields do to the encoded UE capability, and what a network does with the result. The builders were read, not run: they need the context the modem builds at boot (the card's tables behind the RF interface, the per-band structures). Nothing was written to a phone.
+
+### The third gate: a configured combination is checked against the card's table, whatever the file says (2026-12-20, later)
+
+The two files were meant to cover two things: the radio-resource table lets RF build the routes, and `cap_band_combo_v2` puts the combination into what the phone advertises. There is a third step, and neither file reaches it. When the network configures a combination, the modem validates it against the combination table of the card itself, and it does so in mode 1 exactly as in mode 0. Run in the emulator on card 513: all 40 stock EN-DC combinations of the file are found, the added B3 + B7 + n78 is not, before and after the file's tables are built.
+
+**Where.** `nr5g_rrc_llcdb.c` calls `0xc63b30b8` (three sites, `0xc645a410`, `0xc645a8fc`, `0xc645a978`), which calls `0xc63bfff4`, the function with «RRCCAP_BC_VLD: Band combo type is MRDC / NRCA / NRDC».
+
+- It picks the RF table by type and by nothing else: `D+0x1cb9c` for MRDC (`0xc63c016c`), `D+0x1cb98` for NR-CA (`0xc63c031c`), `D+0x1cba0` for NR-DC (`0xc63c01f0`). There is no read of the mode byte, and the only settings it reads are the two logging bytes `D+0x19a51` and `D+0x19a52`.
+- It hands that table to `0xc63c1780`. Candidates come from `0xc63db730`, each candidate is fetched with the RF accessor `0xc4998a9c` and compared.
+- With no result it prints «RRCCAP: No RF supported band combo indices found for configured band combo» (`0xc63c0c88`) and returns 0.
+- The caller at `0xc645a428` then prints «LLCDB: Band combo rejected» and returns error `0x15`, unless a flag returned by `0xc5e9fbcc` is set. That flag depends on connection state and was not characterised.
+
+**Two indexes in every container.** This is what the earlier reading missed. A container holds per-band lists of combination numbers twice:
+
+| | Index [0] | Index [1] |
+|---|---|---|
+| MRDC, NR bands | `+0x18678` | `+0x1a33c` (`+0x1cc4`) |
+| MRDC, LTE bands | `+0x7e8` | `+0x7e8 + 0xbf48` |
+| NR-CA | `+0x7e4` | `+0x24a8` |
+| NR-DC | `+0x824` | `+0x24e8` |
+| Filled by | the walk over the RF table at start-up (`0xc5e88e78` → `0xc63d8b6c`, `0xc63d9634`, `0xc63d9aa8`) | the conversion `0xc63dcc74` of the string lists |
+| Combination numbers refer to | the RF (card) table | the table built from the file |
+
+The capability builders multiply the mode byte into the offset (`0xc63d3838`: `mode × 0x1cc4`, `mode × 0xbf48`) and take the matching table. `0xc63db730` does not: it adds the constants of index [0]. The list objects of the two indexes are separate; the context initialiser attaches them from two different pools (run: slot 0 of MRDC index [0] points to `0xe0329ef0`, of index [1] to `0xe0331438`).
+
+**The context, as the modem lays it out** (from the initialiser `0xc5e80030`; this also corrects the offsets used in the earlier sections, where C and D were treated as unrelated):
+
+- The context getter `0xc62ecc80` returns C = `0xc37005f8` for subscription 0, and the word at C is D = C + 8. `C+0x198e8` and `D+0x198e0` are the same word.
+- The containers are static: NR-CA `0xe022b840` (`D+0x1330`), NR-DC `0xe0233b18` (`D+0x1334`), MRDC `0xe023be78` (`D+0x1338`), the per-band NR records `0xe02bee88` (`D+0x1340`).
+- An RF table is the descriptor inside the card image: count, combinations (40 bytes), band groups (12 bytes), a count and an array of 32-byte entries, an array of 16-byte entries, at `+0x4c` the count again. For card 513's EN-DC table it is at virtual address `0x377d0` (40 combinations, 56 band groups, 28 entries of 32 bytes). The modem keeps a `0x6c`-byte copy at `0xc37004b0` (MRDC), `0xc370051c` (NR-CA), `0xc3700588` (NR-DC) and the three pointers in D point there.
+- The 306 NR RRC EFS items sit in a registry at `0xbfc13790` (36 bytes each: name, storage, size) and are read through one small function per item that calls `0xc6355fec` with the item number.
+
+**The run** (`out/op12-emu/emu/vld_ctx.py`, `vld_run.py`, `vld_ctl.py`, `vld_nrca.py`).
+
+- The context is placed at the modem's own addresses. Card 513's file is loaded as it is and its two descriptors are copied to the fixed addresses.
+- The part of the initialiser that attaches the list objects (`0xc5e803f8` to `0xc5e80608`) is run as it is: 5,549 instructions.
+- Index [0] is built by the vendor's own function, one call per combination of the card (`0xc63d8b6c` after the RF accessor): 40 combinations, 47,249 instructions.
+- The file is parsed by `0xc63e35a8` (200,879 instructions, «[78] valid combo»), and later converted by `0xc63dcc74` with its real per-band bookkeeping this time (MRDC 35,045 instructions, mode byte 1, table of 41; NR-CA 25,880, mode byte 1, table of 37).
+- For each of the 41 EN-DC combinations of the file, `0xc63c1780` is called as `0xc63c34ec` calls it (list set up with `0xc63facdc`, type 2, the RF table), once before the conversion and once after.
+- Set by hand: the single-SIM byte `0xc3908265` = 1, and a band preference with every band enabled (the masks `0xc63cd558` copies from the block at `D+0x1cc08`; with empty masks nothing matches, stock included). Stubbed: heap, messages, a lock, the sub-id getter, the RF-init flag. EFS items that are not set read as zeros; the code asked for `cap_add_bw`, `cap_disable_bw_limit` and `cap_limit_bw`.
+
+| Configured combination | Before the conversion (mode 0) | After (mode 1) |
+|---|---|---|
+| The 40 stock EN-DC combinations of the file | 40 found | 40 found, the same answers |
+| of these, answered with their own card record | 37 | 37 |
+| answered with a neighbour of a wider class (B1A + B3A + n78A → B1A + B3C + n78A twice, B1A + n78A → B1A + n78C) | 3 | 3 |
+| B3A + B7A + n78A, the added one | none, after 862 instructions | none, after 862 instructions |
+
+Controls in the same set-up, identical before and after a conversion that had put all nine into table [1]:
+
+| Configured | RF combination found |
+|---|---|
+| B3A + n78A | B3C + n78A |
+| B7A + n78A | B7A + n78A |
+| B1A + B3A + n78A | B1A + B3C + n78A |
+| B3A + B7A + n78A, three variants (uplink on B7, uplink on B3, two layers on n78) | none |
+| B7A + n41A, B1A + B7A + n78A, B3A + B28A + n78A | none |
+
+NR-CA behaves the same (type 3, the card's NR-CA table, index built by `0xc63d9634` in 52,445 instructions): the 37 NR-only combinations of the file are all found, and three that the card does not have (n3A + n8A, n1A + n3A + n78A, n7A + n78A) are not, before and after a conversion that built a table of 40. With the EN-DC-only file (`cap_band_combo_v2.endc-41`) the EN-DC result is the same and the NR-CA conversion leaves its mode byte at 0.
+
+**Related settings.** `cap_ctrl_combo_validation` (item `0x43`, three bytes, stored at `D+0x1cacc`) is read in one place, `0xc63da4b8`, which is the check of a policy-manager string against RF (`0xc63dd540`). It is not read by the validation of a configured combination. No EFS item was found that switches that validation off.
+
+**What this means.**
+
+- The recipe of two files does not add a usable NR combination on this phone. The radio-resource table and the advertised list can both be made to contain B7 + B3 + n78, and the phone would then advertise a combination that its own modem refuses when the network configures it. That is worse than not advertising it.
+- The table the validation reads is the card's, and the card is authenticated (see «Rebuilt legacy cards and the DLFS loader»). Nothing in EFS was found that feeds it.
+- The same holds for NR-CA and, by the code, NR-DC. LTE-only carrier aggregation does not go through this function and is not covered by this result.
+- The open question of the previous section (what the rebuilt fields do to the encoded capability) no longer decides anything for this candidate.
+
+**Not established.**
+
+- The flag from `0xc5e9fbcc` that lets a failed validation pass, and the other two call sites.
+- Everything `0xc63bfff4` does after the lookup (MIMO, bandwidth, SRS checks). Only the lookup was run, and its input was built from the file's strings by the vendor parser, not from an RRC message; a real configuration carries the same bands and classes, and `0xc63c34ec` builds its input with band and class only.
+- The band preference was set to all bands. A phone has its own.
+- One firmware build, one card, in an emulator. Nothing was written to a phone.
