@@ -622,7 +622,12 @@ class ResourceTranslator:
             values = list(dv)
             for k in slots:
                 set_slot_path(values, k, tops[k])
-            result.append((-1, 0, tuple(values)))
+            # The votes can put two of the base's 2RX sets into one 4RX resource. On 0305 B7's 291, 301 and 661, 663
+            # are the same two LNA inputs, so that is two antennas named twice: 151 rows of a build had it, none of
+            # the card's own, and the modem crashed on B1 + B7 until they were gone (2026-12-20, trm_rf_alloc.cpp:2441).
+            inputs = [i for k in RX_SLOTS if slot_used(values, k) for i in self.lna.get(slot_path(values, k), ())]
+            if len(inputs) == len(set(inputs)):
+                result.append((-1, 0, tuple(values)))
         return result, None
 
     def values(self, resource):
