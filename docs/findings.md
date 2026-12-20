@@ -2317,3 +2317,52 @@ The store this project started from (`uecapability.smartphonecombo.it`, `/store/
 - *«OnePlus 12 CN LTE»* (2024-11-11, the same kind of dump): 132 rows. It matches none of the 34 cards of the 17.0.0.100 firmware (each lacks at least 11 of its band sets; 513 lacks 32). Row by row it is not «the stock 84 plus additions» either: 76 rows are identical, 8 stock rows are absent (the uplink carrier-aggregation rows and four B39 + B41 variants) and 56 are different or new (B40 pairs, B42, B48, four-carrier rows). That pattern reads as another card build, not as rows added to 513; which card it is was not found. The firmware versions at hand are all 16.x and 17.x, so a 2024 build could not be compared.
 
 So the store holds no record of a combination added on a OnePlus 12. That is an absence in one public database, not evidence that it cannot be done.
+
+
+### A flashable 513, with the combination and its route in the same card (2026-12-20, eighth round)
+
+This round stays on card 513. It does not substitute another card, bind-mount a file, or use `cap_band_combo_v2`. The question is whether a modem partition can be rebuilt so that 513 itself gains B3 + B7 + n78. The answer offline is more specific than «signed card, impossible»: such a partition can be built, its segment hashes pass the vendor's own hash-verification routine, and the vendor's NR RRC accepts and builds the added combination. The remaining hardware authentication and real-RF checks are separate and are not claimed here.
+
+**The EFS resource-table consumer does not provide another combination table.** The targeted read of `rfc_ca_search_mc_bg_entry` in the corrected CLADE listing confirms the earlier boundary: after the request is prepared, the flag at `0xc4461a47` selects the EFS radio-resource search (`0xc481ba48`); a miss or a clear flag falls through to the card's table getters and the card route search. The table is for radio resources, not a second source of RRC combination records. The rest of this round therefore changes only 513's own combination and route data.
+
+**The card built for the flash simulation** (`out/op12-card513-flash-sim/513-c.mbn`):
+
+| Item | Stock 513 | Rebuilt 513-c |
+|---|---:|---:|
+| Bytes | 397,972 | 400,614 |
+| LTE CA records | 84 | 84 |
+| NR-CA records | 37 | 37 |
+| EN-DC records | 40 | 41 |
+| EN-DC band groups | 56 | 57 |
+| LTE + NR 3CC route records | 4 | 5 |
+
+The added EN-DC row is B3A with two RX layers and no uplink, B7A with two RX layers and uplink, and n78A with four RX layers and uplink. It uses the same `0x33` flags and mask indices as the neighbouring stock rows. The new B3 band-group descriptor is appended to an EN-DC-specific copy of the band-group array; NR-CA still points at the original array, so it is not changed along with EN-DC.
+
+The matching card route is `[(4, 4), (45, 39), (104, 32)]`, flags `0x1fff`: B7 resource row 4 (RX 61, 64, TX 66), B3 resource row 39 (RX 47, 49, no TX), and n78 resource row 32 (RX 130–133, TX 135). These are existing 513 resource rows. `LegacyCardRoutes.problems()` reports no receiver, PLL, device, direction or layer problem, and `unbacked_pairs()` reports no band pair that lacks stock backing. The route is appended after the four stock 3CC routes, preserving the ordering of their first bands (B1, B1, B3, B3, then the new B7). Its array pointer, dynamic symbol and both count fields are updated. This is a data and resource audit, not an RF allocation on a phone.
+
+The route contents were also executed through the vendor's resource-table parser and search (`route_verify.py`, `route-verify-report.json`). The two records are read from rebuilt 513-c, converted to that parser's input format, and run with the same request used by the earlier 168-route known-answer test. The candidate returns 1 after 1,621 instructions and the stock B7 + n78 control returns 1 after 1,080; B7 + B1 + n78 and the B3-uplink arrangement return 0. The three returned radio rows are byte-for-byte the expected stock B7 row 4, B3 row 39 and n78 row 32. This validates the route contents and the vendor's resource search, not the full C++ card-object loading path or RF allocation on a phone.
+
+The new arrays follow the final LOAD memory image. The EN-DC descriptor and combination-array symbol point to the expanded table; the 3CC route descriptor, array symbol and count point to the expanded route table. The MBN v7 SHA-384 entries are recomputed. The 104-byte signature and 3,360-byte certificate chain are preserved byte for byte, **not regenerated**. SHA-256 of the rebuilt card is `08e17c44ca9a10424c4ba61ae0bf3efcf11da5b0ab08919b987a00b4b61c22cd`.
+
+Two earlier RRC-only controls are kept in the same directory as `513-a.mbn` and `513-b.mbn`. The first has both uplink arrangements, the second only B7 uplink with a four-layer B3 component. They are controls for what the RRC table can express; they are not the final route-consistent candidate and must not be confused with 513-c.
+
+**The partition really can hold it without moving another file.** `simulate.py` writes 513-c into the 513 file's existing FAT16 chain in the public 17.0.0.100 CN modem partition. The chain is clusters 2825 through 2849, 409,600 bytes in total, so the 400,614-byte card needs no new cluster and leaves 8,986 bytes of slack. Only the card data and the directory entry's file-size field change; the chain and all other file locations stay as they are. The script then reads the chain back and requires the extracted card to equal `513-c.mbn` byte for byte. The modified partition is `modem-513-c.img`, SHA-256 `efa7cf140efe7f1643595ced249bcc2ce8e82b555a3b7c65f702785f43d70767`. It differs from the source in 1,004 bytes. This validates the FAT write and readback, not a bootloader flash.
+
+**The vendor's DLFS hash routine was run, including a negative control.** `dlfs_hash.py` calls the routine at stored address `0xa9b58b78` on the final LOAD segment. The crypto driver is outside the emulated environment, so the script supplies the SHA-384 result; the vendor's digest comparison, success and error paths execute as written. Stock 513 returns 1, rebuilt 513-c returns 1, and a copy with one bit flipped without rebuilding the hashes logs `DLFS_HASH_VERIFY: error, hash doesn't match` and enters the vendor's error path. This closes the narrower question of whether the rebuilt segment and its updated size pass the segment-hash check. It is not a run of full `DLFS_OPEN`, and it says nothing about the separate signature verdict or the phone's Auth_EN fuse. That fuse remains unknown; if authentication is required, preserving the old signature is not a way to make the changed card authentic.
+
+**The same rebuilt card was then read by the vendor's NR RRC code.** No EFS string file was supplied. The whole capability initialiser completes at `0xc5e80794` after 309,209 instructions, compared with 304,709 for stock 513. The results in `gate-stock.txt`, `gate-513-c.txt`, `cap3-513-c.txt` and `outcmp-513-c.txt` are:
+
+| Input or output | Stock 513 | Rebuilt 513-c |
+|---|---|---|
+| LTE-side B7A + B3A query | 0 | 1 |
+| LTE-side B3A + B7A query | 0 | 0 |
+| SCG configuration, B7 uplink + B3 + n78 | 0 | 1 |
+| SCG configuration, B3 uplink + B7 + n78 | 0 | 0 |
+| B1A + B7A + n78A, and B7A + n41A | 0 | 0 |
+| EN-DC work list | 37 | 38, including new row 40 |
+| NR-CA work list | 6, indexes 29, 30, 31, 33, 35, 36 | unchanged |
+| Builder output | 39 band-set elements | 39: the new B3 (2RX) + B7 (uplink) + n78 element replaces the separate B7 + n78 element |
+
+The added row reaches the builder through the card's own mode-0 table, not through a converted EFS table. The output is still a builder structure, not an encoded UE-capability message. The stand-ins and hand-set request inputs are the same as in rounds five and six, including the RF bandwidth stand-in, so this does not prove what a real phone advertises over the air.
+
+**Where the flash route stands.** The offline construction and RRC half now work on 513 itself, with a matching card route and without any mount or EFS combination file. A real flash still has two independent gates: the modem-segment Auth_EN / signature decision, and actual RF search/allocation followed by an on-air configuration. The first needs the phone's secure-boot answer (the F3 `secboot_qdi_is_auth_enabled` value); the second needs a modem boot and RF execution. Neither is inferred from the successful FAT, SHA-384 or RRC runs above.
