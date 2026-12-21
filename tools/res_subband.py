@@ -477,6 +477,36 @@ def shared_paths(base, donor):
     return sum(key(base, p, base.e44[base.index[p]][2]) in have for p in base.paths)
 
 
+def same_paths(base_raw, donor_raw):
+    """The donor's paths the base card has as they are: the same path number, direction and bands, and the same device
+    chain, element for element with the same settings (the donor's chain put in the base's element numbers, PortMap).
+
+    Such a path is the same RF path on both cards, whatever the card. On the Ace 6T's 0355 and its sister cards
+    0351-0353 (the same China bands, a second transmit chain more) 169-171 paths are; of 0351's other 36, 12 use the
+    second chain's devices, 3 are not on 0355, 15 run through other devices or settings and 6 serve other bands there.
+    Cards of other boards share two or three. Empty when either cmn does not read as Cmn
+    (SM8975 keeps its chains in other fields); a chain that does not read is not one of them."""
+    try:
+        base, donor = Cmn(base_raw), Cmn(donor_raw)
+        ports = PortMap(base, donor)
+    except Exception:  # RfCardSubband.samePaths: any failure to read
+        return frozenset()
+    out = set()
+    for p in donor.paths:
+        if p not in base.index:
+            continue
+        try:
+            chain = ports.raw(donor.e44[donor.index[p]][2])
+            if chain is None or chain != base.e44[base.index[p]][2] or donor.kind(p) != base.kind(p):
+                continue
+            if sorted((t, b) for t, b, _ in donor.bands(p)) != sorted((t, b) for t, b, _ in base.bands(p)):
+                continue
+        except Exception:
+            continue
+        out.add(p)
+    return frozenset(out)
+
+
 def add_cmn_sub_bands(base_raw, donor_raw):
     base, donor = Cmn(base_raw), Cmn(donor_raw)
     split = donor.split_bands()

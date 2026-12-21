@@ -544,11 +544,22 @@ class ResourceTranslator:
     through the same devices, yet the stock rows use 150 (and 147 for B1) only next to a high band (B41), and the
     donor does the same next to B7. A build that took a B7 + B3 pairing on LNA inputs alone picked 35, and FET's
     28A-7A-3A with B28 as PCell crash-looped the modem (trm_rf_alloc.cpp:1696, bands 0x8000044; 2026-12-15 21:44).
+
+    [same_paths] are the donor's paths the base card has as they are (res_subband.same_paths: the same number,
+    direction, bands and device chain). The base card's own rows say nothing of such a path when it uses it in none
+    of them, so the donor's rows speak for it: a path with no vote translates to itself, two of them that a donor row
+    puts on two bands count as a pair the base routes together, and a donor resource made of them alone is one more
+    candidate, as the donor has it. Where both cards route a path, the votes chose the same number on 91 of 91 of
+    0355's and 0351's (2026-12-21). The Ace 6T's 0355 has no LTE CA row for B1 on path 32, B3 on 68 or B41 on 133 and
+    134, which its sister card 0351 routes through the same devices: 367 -> 430 LTE CA with every donor. Not tried on
+    a phone.
     """
 
     def __init__(self, base_descriptors, base_mappings, base_rows, base_resources,
-                 donor_descriptors, donor_mappings, donor_rows, donor_resources, base_lna_ports, base_trackers=None):
+                 donor_descriptors, donor_mappings, donor_rows, donor_resources, base_lna_ports, base_trackers=None,
+                 same_paths=frozenset()):
         self.base_resources = base_resources
+        self.same_paths = same_paths
         self.lna = base_lna_ports
         self.trackers = base_trackers or {}
         # TX path sets of two bands on one tracker output (tracker_ports) in a base row.
@@ -572,11 +583,24 @@ class ResourceTranslator:
                     for k in PATH_SLOTS:
                         if slot_used(bv, k):
                             self.votes[(band, slot_path(dv, k))][slot_path(bv, k)] += 1
+        same_pairs = set()
+        for table in donor_rows.values():
+            for row in table:
+                parts = [(descriptor_band(donor_descriptors[donor_mappings[r][0]]),
+                          [p for p in resource_paths(donor_resources[donor_mappings[r][1]]) if p in same_paths])
+                         for r in row[:-1]]
+                for band, paths in parts:
+                    for p in paths:
+                        if (band, p) not in self.votes:
+                            self.votes[(band, p)][p] = 1
+                for (band1, paths1), (band2, paths2) in itertools.combinations(parts, 2):
+                    if band1 != band2:
+                        same_pairs.update(frozenset((p, q)) for p in paths1 for q in paths2)
         self.candidates = collections.defaultdict(list)
         for b in sorted(base_bands):
             for band in sorted(base_bands[b]):
                 self.candidates[(band,) + resource_shape(base_resources[b])].append(b)
-        self.stock_pairs = set()
+        self.stock_pairs = same_pairs
         # Resource pairs that hold a PLL together on two bands of one base row (resource_receivers); empty on every
         # stock card.
         self.shared_receivers = set()
@@ -629,6 +653,11 @@ class ResourceTranslator:
             inputs = [i for k in RX_SLOTS if slot_used(values, k) for i in self.lna.get(slot_path(values, k), ())]
             if len(inputs) == len(set(inputs)):
                 result.append((-1, 0, tuple(values)))
+        # A donor resource made of paths the base has as they are, as the donor has it ([same_paths]).
+        if slots and all(slot_path(dv, k) in self.same_paths for k in slots) and not any(self.values(c[2]) == tuple(dv) for c in result):
+            inputs = [i for k in RX_SLOTS if slot_used(dv, k) for i in self.lna.get(slot_path(dv, k), ())]
+            if len(inputs) == len(set(inputs)):
+                result.append((-1, 0, tuple(dv)))
         return result, None
 
     def values(self, resource):
@@ -958,7 +987,8 @@ def main():
 
     base = read_card(args.base)
     base_raw = base["raw"]
-    donors = [(base_card_id(path), read_card(path)["raw"]) for path in args.donor]
+    donor_cards = [(base_card_id(path), read_card(path)) for path in args.donor]
+    donors = [(card_id, card["raw"]) for card_id, card in donor_cards]
     own = {base_card_id(args.base)} | {card_id for card_id, _ in donors}
     five_g_only = []
     for path in args.endc_nrca_donors:
@@ -996,10 +1026,18 @@ def main():
     dropped = collections.OrderedDict()
     base_set = set(base["records"])
     taken = set(base_set)
-    for card_id, donor_raw in donors:
+    from res_subband import same_paths  # res_subband imports this module
+    base_cmn = card_cmn(base)
+    for (card_id, donor_raw), (_, donor_card) in zip(donors, donor_cards):
+        # A donor MBN without a cmn that reads is translated by the votes alone (RfCardGenerator.donorCmn).
+        try:
+            same = same_paths(base_cmn, card_cmn(donor_card))
+        except (StopIteration, zlib.error):
+            same = frozenset()
         planned, donor_matches, donor_dropped = plan_donor(
             card_id, donor_raw, targets, args.ul_ca, args.lower_mimo, base_set, taken, qam,
-            lambda *tables: ResourceTranslator(base_descriptors, base_mappings, base_rows, base_resources, *tables, base_lna, base_trackers),
+            lambda *tables: ResourceTranslator(base_descriptors, base_mappings, base_rows, base_resources, *tables, base_lna, base_trackers,
+                                               same),
             tx_variants=every)
         all_matches += donor_matches
         matches += planned
