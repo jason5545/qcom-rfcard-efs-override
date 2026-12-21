@@ -27,6 +27,20 @@ The hardware can do more than the configuration lets it. On this phone (Chinese-
 
 Roosted noticed the same on the OnePlus 15: many missing combos don't look deliberately disabled. They simply weren't configured for that market. A plausible reason, which we have not verified, is that every combo has to be RF-validated (intermodulation, desense, SAR) and tested with each carrier, so manufacturers only enable what the target market needs. If the combos were all enabled to begin with, none of this would be necessary.
 
+## The aim: more combos
+
+This project exists to add band combos: the ones the hardware can run and the stock card does not list. When a build
+goes wrong, the thing to fix is the build (the routes, their order, the resources they name), so that the combos stay.
+Cutting combos until the trouble stops is not a fix. Anyone who wants fewer combos already has the stock card.
+
+- That no stock card does something is a lead to follow, not proof that the hardware cannot do it.
+- A combo is given up for good only on evidence that the hardware cannot run it, and only as far as that evidence goes.
+- A build with fewer combos is a fair experiment, but a crash that goes away with it does not prove those combos
+  impossible: taking rows out also changes the length of the route tables and where the modem's search lands in them.
+
+`res_twca_routes.py` does leave some combos out today. Where the reason is a rule read off the stock cards, or a crash
+that is not explained yet, that is open work, not a settled limit of the hardware.
+
 ## Status
 
 - Tested with these tools on one phone, one firmware build, one RF card (0542). Other devices may differ.
