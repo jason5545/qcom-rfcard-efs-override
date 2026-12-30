@@ -11,6 +11,7 @@ from pathlib import Path
 import res_audit
 import res_cmn_synthesis as cmn
 import res_endc as rf
+import res_endc_replay as endc_replay
 import res_subband as subband
 import res_twca_routes as routes
 from res_lte_pairs import Planner, Role
@@ -211,6 +212,23 @@ class CardTests(unittest.TestCase):
                     both = {row["expression"]: len(row["donor_allocations"]["both"])
                             for row in result["proposals"] if row["donor_allocations"]["both"]}
                     self.assertEqual(both, {"B48A[3]+B4A[2];A[1]": 4, "B66A[2];A[1]+B48A[3]": 3})
+                    comparison = endc_replay.experiment(base.parent, out, ROOT / "data/myron-5g.txt",
+                                                        ("stock", "new", "reused", "lab2", "all-before",
+                                                         "all-after", "combined"))
+                    runs = comparison["runs"]
+                    self.assertEqual([x["after"] for x in runs.values()], [530, 530, 535, 547, 580, 580, 630])
+                    self.assertEqual(runs["stock"]["digest"], result["sha256"])
+                    self.assertEqual(runs["new"]["digest"], runs["stock"]["digest"])
+                    self.assertEqual(runs["all-before"]["digest"], runs["all-after"]["digest"])
+                    focus = runs["reused"]
+                    self.assertEqual((focus["names"], focus["endc_precedent"]), (4, 5))
+                    self.assertEqual({tuple(v) for row in focus["details"] for v in row["roles"]},
+                                     {("B38", 8), ("B38", 14)})
+                    self.assertTrue(all(r["controls"] == {"62/3": "4+13"} for r in focus["details"]))
+                    self.assertEqual(runs["all-after"]["flags"]["041d-device-profile"], 6)
+                    self.assertEqual(runs["combined"]["flags"]["041d-device-profile"], 29)
+                    self.assertEqual((comparison["lte"], comparison["nr_ca"]), ([779, 785], 1998))
+                    self.assertEqual(set(out.iterdir()), files_before)
             else:
                 self.assertEqual(len(result["missing_band_inventory"][7]["inputs"]), 2)
             print(f"{name} CMN {result['lte']} resources {result['resources']} replay {result['replayed']}", flush=True)

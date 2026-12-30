@@ -1032,7 +1032,7 @@ def contiguous_list(d):
 
 
 def add_endc(raw, stock_raw, donor_raw, cmn_raw, lte_bands=DEFAULT_LTE_BANDS, nr_bands=DEFAULT_NR_BANDS, lower=False,
-             own=None):
+             own=None, *, translator_factory=EndcTranslator):
     """The RES [raw] (the base card, possibly with LTE combos added) with the donor's EN-DC combos of the given
     bands that the base lacks. [stock_raw] is the base card as shipped: votes, stock pairs and switch states are
     learned from it. With [own] (own_combos of the build before a card of another phone, res_twca_routes.py
@@ -1051,7 +1051,8 @@ def add_endc(raw, stock_raw, donor_raw, cmn_raw, lte_bands=DEFAULT_LTE_BANDS, nr
     rrc_raw = field(protobuf_fields(raw), 7)[6]
     rrc = Rrc(rrc_raw)
     donor_rrc = Rrc(field(protobuf_fields(donor_raw), 7)[6])
-    translator = EndcTranslator(stock, donor, cmn_raw)
+    # Offline replays can vary the candidate pool while keeping the stock evidence and the writer identical.
+    translator = translator_factory(stock, donor, cmn_raw)
     ki = rd.is_ki(card.descriptors[0])
 
     base_records = [rrc.record(k) for k in range(len(rrc.refs))]

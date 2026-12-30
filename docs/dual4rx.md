@@ -1,5 +1,8 @@
 # B3 + B38 with four receive paths per band
 
+The follow-up [041d control survey](041d-control.md) distinguishes both logical functions at each address.
+The [EN-DC replay](endc-replay.md) measures the effect of reusing the LTE assignments with NR.
+
 The two base cards still have no verified 4+4 allocation. We can now locate the conflict without assuming
 that every value of CMN 1.42 word 6 names a different antenna. This is an offline study of the available
 configuration data. It leaves the generator, the Android trial and the existing 2+4 and 4+2 rows unchanged.
