@@ -88,6 +88,9 @@ and related firmware cards repeat designs.
 
 ## Ranked 0542
 
+The [follow-up on B3+B38](dual4rx.md) checks all six PLL assignments without the distinct-slot assumption
+and compares the controls used in 33 stock 4+4 rows.
+
 The left band has the single uplink. A donor comparison checks the ordered receiver/PLL digits, all RX chain
 numbers and both trailing values, after selecting the candidate. It never compares raw path numbers across
 boards. A matching allocation does not imply identical hardware.
