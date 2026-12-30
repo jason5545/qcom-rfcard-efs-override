@@ -4,6 +4,8 @@ This study extends the [single-address comparison](dual4rx-transfer.md). It enum
 memory and never emits firmware. It does not change the default generator, the LTE trial or EN-DC.
 The [MIPI manufacturer list](https://mid.mipi.org/) identifies 03c6 as Qorvo and 0381 as Maxscend.
 Product numbers here come from CMN. An ID does not specify switch wiring or register semantics.
+The [switch request study](switch-requests.md) checks concurrent settings, LNA selection and the
+auxiliary path links in CMN 1.47 and 1.51.
 
 ## Reproduce
 
