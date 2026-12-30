@@ -441,9 +441,10 @@ def record_expression(bgs):
     return "+".join(out)
 
 
-def cmn_paths(cmn_raw):
+def cmn_paths(cmn_raw, *, include_device49=False, full_settings=False):
     """sig_path -> (receive chain byte, LNA inputs, {(switch device, port): state}, envelope tracker outputs) from
-    the card's cmn."""
+    the card's cmn. The LTE pair experiment also reads SM8850 device 49 and compares the whole switch
+    setting payload. Keep the original defaults for EN-DC and NR-CA translation."""
     inner = protobuf_fields(field(protobuf_fields(cmn_raw), 1)[6])
     paths = []
     for entry in protobuf_fields(field(inner, 31)[6]):
@@ -468,12 +469,12 @@ def cmn_paths(cmn_raw):
                 elif item[0] == 4:
                     setting = item[6]
             kind, device, port = values.get(1, 0), values.get(2, 0), values.get(3, 0)
-            if kind == 0 and device == 48 and setting and receive is None:
+            if kind == 0 and (device == 48 or (include_device49 and device == 49)) and setting and receive is None:
                 receive = setting[0]
             elif kind == 13:
                 lna.add((device, port))
             elif kind == 1 and setting:
-                switches[(device, port)] = setting[0]
+                switches[(device, port)] = setting if full_settings else setting[0]
             elif kind == 2:
                 trackers.add((device, port))
         out[path] = (receive, frozenset(lna), switches, frozenset(trackers))

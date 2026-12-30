@@ -84,6 +84,10 @@ def dl_class(d):
     return d[9] & 0x0F if is_ki(d) else d[11]
 
 
+def ul_class(d):
+    return d[8] & 0x1F if is_ki(d) else d[10]
+
+
 def contiguous_nr(d):
     if tech(d) != NR_TECH:
         return False

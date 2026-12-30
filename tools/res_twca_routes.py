@@ -26,6 +26,7 @@ simulated lower-bound search finds every added row.
       [--targets ... | --targets all] [--marker-index 51 --marker-sha SHA256] [--audit-cards CARD_DIR]
 
 --targets all takes every combo the donors have (one to five components), and with --endc every band too.
+--experimental-lte-pairs takes a second pass over missing single-uplink LTE A+A records (docs/lte-pairs.md).
 """
 
 import argparse
@@ -899,6 +900,54 @@ def plan_donor(card_id, donor_raw, targets, ul_ca, lower_mimo, base_records, tak
     return planned, all_matches, dropped
 
 
+def supplement_pairs(planner, all_matches, matches, taken, qam, dropped):
+    """Run after every conventional translation, including MIMO lowering. Never replace an existing route."""
+    card = planner.card
+
+    def signature(ds):
+        return tuple(sorted(map(descriptor_signature, ds)))
+
+    occupied = {signature(card.descriptors[card.mappings[n][0]] for n in row[:-1])
+                for row in card.rows.get(38, ())}
+    occupied.update(signature(m["descriptors"]) for m in matches if m["field"] == 38)
+    extras = []
+    decisions = {}
+    for m in all_matches:
+        if m["field"] != 38 or m["status"] != "unique" or m["signature"] in occupied:
+            continue
+        # plan_donor can have lowered m in place. Recover both the original record and its original row.
+        record = with_base_qam(m["donor_record"], qam)
+        if record is None or record in taken:
+            continue
+        row = m["donor_rows"][38][m["donor_row"]]
+        ds = tuple(m["donor_descriptors"][m["donor_mappings"][n][0]] for n in row[:-1])
+        if ds not in decisions:
+            decisions[ds] = planner.pick(ds)
+        choice, why = decisions[ds]
+        if choice is None:
+            if why and record in dropped and dropped[record][0] is m:
+                dropped[record] = (m, f"{dropped[record][1]}; LTE pair: {why}")
+            continue
+        extra = dict(m, record=record, expression=lte_expression(record), descriptors=list(ds),
+                     resources=choice.ids, lowered=[], shared_secondary=choice.shared)
+        extras.append(extra)
+        occupied.add(m["signature"])
+        taken.add(record)
+    matches.extend(extras)
+    return extras
+
+
+def check_pairs(raw, extras):
+    """Re-read the final RES, after any 5G steps, and replay each new record through the route index."""
+    descriptors, mappings, rows, index = route_index(raw)
+    for m in extras:
+        sig = tuple(sorted(map(component_signature, components(m["record"]))))
+        pos = m["final_row"]
+        if (index.get((38, sig)) != [pos] or not reachable(rows[38], pos, descriptors, mappings)
+                or tuple(mappings[n][1] for n in rows[38][pos][:-1]) != m["resources"]):
+            raise ValueError(f"experimental LTE route did not replay: {m['expression']}")
+
+
 def insert_repeated_after(data, number, payloads):
     """Appends length-delimited fields `number` right after its last occurrence."""
     entries = [entry for entry in protobuf_fields(data) if entry[0] == number]
@@ -936,6 +985,10 @@ def main():
     parser.add_argument(
         "--ul-ca", action="store_true",
         help="also take UL CA sub-variants: copy the donor's row for each UL band that takes the UL path",
+    )
+    parser.add_argument(
+        "--experimental-lte-pairs", action="store_true",
+        help="after normal translation, try missing LTE A+A records with one uplink on stock 5.31 pairs",
     )
     parser.add_argument(
         "--lower-mimo", action="store_true",
@@ -1044,6 +1097,9 @@ def main():
         taken |= {m["record"] for m in planned}
         for record, why in donor_dropped.items():
             dropped.setdefault(record, why)
+    if args.experimental_lte_pairs:
+        from res_lte_pairs import Planner
+        extras = supplement_pairs(Planner(base_raw, base_cmn), all_matches, matches, taken, qam, dropped)
     # What one donor could not give but another did is not left out.
     dropped = collections.OrderedDict((record, why) for record, why in dropped.items()
                                       if record not in taken or record in base_set)
@@ -1322,6 +1378,8 @@ def main():
         if next(item for item in segment_items if item.get("path") == base["item"]["path"])["data"] != dat:
             raise SystemExit("MCFG segment validation failed after NR-CA")
 
+    if args.experimental_lte_pairs:
+        check_pairs(new_raw, extras)
     card = base_card_id(args.base)
     prefix = f"{card}-twca-routed-marker" if marker_key else f"{card}-twca-routed"
     (out / f"{prefix}-res.dat").write_bytes(dat)
@@ -1431,6 +1489,13 @@ def main():
         "efs_loader_verified": False,
         "audit": audit_summary,
     }
+    if args.experimental_lte_pairs:
+        summary["experimental_lte_pairs"] = [
+            {"expression": m["expression"], "resources": m["resources"], "row": m["final_row"],
+             "shared_secondary": m["shared_secondary"]} for m in extras
+        ]
+        if extras:
+            summary["resource_choice"] += "; supplemental LTE pairs selected from stock 5.31 by res_lte_pairs"
     if endc_report is not None:
         summary["endc"] = endc_report
     if nrca_report is not None:

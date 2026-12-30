@@ -41,6 +41,10 @@ Cutting combos until the trouble stops is not a fix. Anyone who wants fewer comb
 `res_twca_routes.py` does leave some combos out today. Where the reason is a rule read off the stock cards, or a crash
 that is not explained yet, that is open work, not a settled limit of the hardware.
 
+For offline experiments, `res_twca_routes.py --experimental-lte-pairs` adds a second pass for missing LTE A+A
+records with one uplink. It is off by default. See [LTE pair selection](docs/lte-pairs.md) for the switch checks,
+the B20/B28 counterexamples and the unresolved B3+B38 4+4 case.
+
 ## Status
 
 - Tested with these tools on one phone, one firmware build, one RF card (0542). Other devices may differ.
