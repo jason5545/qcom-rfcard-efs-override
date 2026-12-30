@@ -2,6 +2,8 @@
 
 The follow-up [041d control survey](041d-control.md) distinguishes both logical functions at each address.
 The [EN-DC replay](endc-replay.md) measures the effect of reusing the LTE assignments with NR.
+The [single-address replay](dual4rx-transfer.md) tests B3+B41 as a precedent and compares the fourth
+branches with 0542 and 0305, including paths available only to NR.
 
 The two base cards still have no verified 4+4 allocation. We can now locate the conflict without assuming
 that every value of CMN 1.42 word 6 names a different antenna. This is an offline study of the available

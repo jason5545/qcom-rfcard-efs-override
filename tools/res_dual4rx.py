@@ -66,8 +66,11 @@ def groups(catalog, band):
 
 
 def blockers(catalog):
-    p = catalog.planner
-    by_band = [groups(catalog, k.band) for k in REQUEST]
+    return group_blockers(catalog.planner, [groups(catalog, k.band) for k in REQUEST])
+
+
+def group_blockers(p, by_band):
+    """Compare two pools of receiver groups, without constructing a resource from them."""
     within = set()
     for v in p.card.r31 + p.card.r61:
         settings = {entry for q in rf.rx_paths(v) for entry in p.paths[q][2].items()}
