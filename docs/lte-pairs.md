@@ -126,3 +126,71 @@ pattern frequency, prefer matches with the same RX counts. No electrical meaning
   original misses the stricter pool recovers 131 of 192 B32 rows (94 first) and 58 shared-secondary rows.
   Hence 6,871 − 1,064 + 131 + 58 = 5,996. A missing witness is a limitation of the model.
   Related cards often repeat the same design, so these are correlated examples.
+
+## Follow-up on the ten regressions and missing switch evidence
+
+`res_lte_pair_study.py` runs only in the audit. The Android trial and the Python generator use the guarded
+selection above. To reproduce the study, run the same `--tsv` command. To check a real merge, give the original
+stock RF directory and the output directory of a `--targets all --experimental-lte-pairs` build.
+
+```sh
+python3 tools/res_lte_pairs_audit.py "$RF13" --remaining out/merged-0542
+```
+
+### Changing the order without expanding the candidate set
+
+The `revised_rank` experiment changes two decisions. These rules were developed on the same cards being scored.
+
+1. When the context winner's paired pattern occurs only once in the other rows, compare it with the winner
+   without that context preference. If the latter pattern occurs repeatedly and the primary's first 16 resource
+   values differ, keep that more common allocation. For example on 0701 the B3+B8 row alone had displaced
+   33+25 with 34+25 for B3+B5. Requiring two examples everywhere was too broad. It cost 119 correct first
+   choices across the additional sample.
+2. With identical primary receiver allocation and paths, and the exact same secondary resource, distinguish
+   the two trailing values by checking which primary resource the same band already uses with the secondary's
+   PLL and trailing values. On 0401, 77 and 204 both use RX 45/46 and TX 47. B5 and B26 favored 204's tail
+   (135,30). B71 itself uses 77 (199,30) alongside B4 and B66 with the relevant secondary PLL and tail.
+   The physical meaning of the differing bit remains open.
+
+With the **same guarded pool**, first place went from 4,992 to 5,002 of 7,144. All ten previous regressions
+returned to first. Two other first choices changed on 0325 and 0326 (B5+B3), both still wrong. 0542, 0305 and
+the 33 controls retained their first choices. Other wrong answers from earlier rounds remain.
+
+### Additional evidence, kept separate
+
+`study_rank` keeps the revised candidates first, then considers evidence from the same card's EN-DC tables.
+Only a single row with both LTE bands and the same uplink direction qualifies. It must contain the entire
+ordered TX path tuple and the corresponding paths for **every** unresolved switch setting, on their respective
+sides. The experiment never combines partial evidence from two rows. It cannot excuse a receiver, PLL, path,
+chain or LNA conflict. The TSV records the witness as ((field, row), (primary index, secondary index)).
+This has access to EN-DC rows containing the held-out LTE pair, so it is a cross-table recovery test.
+
+* In the additional sample, the original answer was retrievable in 6,482 rows, up from 5,996. In 186 of the
+  486 recoveries, EN-DC uses the exact LTE resource indices. The other 300 match the necessary paths but
+  differ elsewhere, for example in receiver allocation. Of 473 previously empty searches with a new candidate,
+  329 put the original answer first and 144 chose a different one. The total at rank one was 5,331.
+* On 0305 this recovers six more first choices, including both directions of B1+B3. On 0542 it adds none.
+  Neither card has evidence to resolve the B3+B38 4+4 switch settings.
+* `tx_analogue` is a separate hypothesis, excluded from both rankings. A single-band 4RX resource has two TX
+  slots. Test whether the corresponding pair of RX paths and one TX path occur in a 2RX candidate. Require
+  the same branch position, tracker outputs, chains, inputs, receiver allocation and tail on another primary
+  with the exact same secondary band and resource. Only a missing TX tuple may remain. On 0542, B1+B7
+  and B3+B7 predict one another (60+61 and 68+61). TX 28 and 46 are the second TX paths of resources 41 and 42.
+  Each masked test sees the other row. Hiding both would remove this evidence. The additional sample has 15
+  such matches, all alongside B7. This does not establish that any secondary TX path works on its own.
+
+### Impact on real donor requests
+
+`--remaining` checks the original RRC targets, excluding occupied signatures. It groups unique single-uplink
+A+A requests by ordered bands and layer counts. It also checks the original experimental additions against
+the revised ranking. Counts below are exclusive, with missing resources checked before overlap, TX and switches.
+
+| Input | Existing additions changed | Missing role pairs | No resource pair | Resource overlap | TX | Switch |
+|---|---:|---:|---:|---:|---:|---:|
+| 0542, 37 ranked donors | 0 of 12 | 162 | 140 | 2 | 0 | 20 |
+| 0542, all 42 donors | 0 of 12 | 165 | 142 | 2 | 0 | 21 |
+| 0305, all 60 donors | 0 of 10 | 202 | 172 | 10 | 2 | 18 |
+
+None of the three builds gained another pair from these hypotheses. A missing catalog entry means the current
+model cannot compose the requested role from existing resources and the available CMN band evidence. It does
+not establish a hardware limitation.

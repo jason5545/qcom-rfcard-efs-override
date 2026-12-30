@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import res_endc as rf
 import res_lte_pairs as pairs
 import res_twca_routes as routes
+from res_lte_pair_study import Study
 from res_lte_pairs import Role
 
 
@@ -110,6 +111,25 @@ class PlanningTests(unittest.TestCase):
                            dict(inputs=self.a.inputs), dict(rx=(12, last))):
                 self.p.resources[1] = replace(other, **change)
                 self.assertFalse(self.option().accepted)
+
+    def test_cross_table_switches_need_one_joint_witness(self):
+        x, y = bytes(8), bytes([2]) + bytes(7)
+        ports = (52, 19), (62, 3)
+        self.p.paths = {p: (None, None, {port: state}, None)
+                        for port, left, right in zip(ports, self.a.rx, self.b.rx)
+                        for p, state in ((left, x), (right, y))}
+        c = replace(self.option(), unknown=frozenset(("rx", port, x, y) for port in ports))
+        self.p.resources.extend([replace(self.a, rx=(10, 55)), replace(self.a, rx=(56, 11)),
+                                 replace(self.a, tx=(99,)), replace(self.a, index=5)])
+        study = Study.__new__(Study)
+        study.p = self.p
+        study.endc = {(20, 28): {(2, 1): (102, 0), (3, 1): (102, 1), (4, 1): (102, 2)}}
+        self.assertIsNone(study.witness(self.keys, c))
+        study.endc[20, 28][5, 1] = (102, 3)
+        self.assertEqual(study.witness(self.keys, c), ((102, 3), (5, 1)))
+        self.assertFalse(c.accepted)
+        for issue in ("lna", "chain", "path", "receiver/pll"):
+            self.assertIsNone(study.witness(self.keys, replace(c, issues={issue})))
 
     def test_hidden_uplink_and_ambiguous_secondary(self):
         self.p.masked = {(20, 28): self.p.counts.copy()}

@@ -7,7 +7,9 @@ from collections import Counter, defaultdict
 from itertools import product
 from pathlib import Path
 
-from res_lte_pairs import Planner, Role, mixed, overlap, pair
+import res_twca_routes as routes
+from res_lte_pairs import Planner, Role, eligible, mixed, overlap, pair, role
+from res_lte_pair_study import Study
 from res_twca_routes import base_card_id, card_cmn, read_card
 
 
@@ -28,11 +30,70 @@ def explain(planner, keys):
             examples.setdefault(",".join(sorted(c.issues)), detail)
         else:
             rows.append(detail)
-    return dict(pairs=len(options), blockers=dict(sorted(problems.items())), examples=examples, candidates=rows)
+    revised, combined, evidence, analogues = Study(planner).compare(keys, options)
+    return dict(pairs=len(options), blockers=dict(sorted(problems.items())), examples=examples, candidates=rows,
+                study_only=dict(revised=revised[:1], with_endc=combined[:1],
+                                witnesses=[(ids, *source) for ids, source in evidence.items()],
+                                tx_analogues=[(ids, *source) for ids, source in analogues.items()]))
 
 
 def position(ids, gold):
     return ids.index(gold) + 1 if gold in ids else 0
+
+
+def remaining(files, build):
+    """Check the unmasked experiment against the contributing donors, using only the supplied card directory."""
+    report = json.loads((build / "summary.json").read_text())
+    if "experimental_lte_pairs" not in report:
+        raise ValueError("expected a --targets all --experimental-lte-pairs build")
+    by_name = {p.name: p for p in files}
+    base = read_card(by_name[Path(report["base"]).name])
+    raw = (build / f"{base_card_id(base['path'])}-twca-routed-res.protobuf").read_bytes()
+    if routes.sha(routes.build_dat(raw, base["dat"][1])) != report["dat_sha256"]:
+        raise ValueError("summary does not match RES")
+    p = Planner(base["raw"], card_cmn(base))
+    study = Study(p)
+    occupied = routes.route_index(raw)[-1]
+    qam = routes.ul_qam_indexes(base["records"])
+    extras = {m["expression"]: m["resources"] for m in report["experimental_lte_pairs"]}
+    donors = report["donor"] if isinstance(report["donor"], list) else [report["donor"]]
+    seen, checked, changed, missing = set(), set(), {}, {}
+    for path in donors:
+        donor = read_card(by_name[Path(path).name])["raw"]
+        for m in routes.match_targets(donor, routes.combo_keys(donor)):
+            if m["field"] != 38 or m["status"] != "unique":
+                continue
+            record = routes.with_base_qam(m["record"], qam)
+            if record is None:
+                continue
+            label = routes.lte_expression(record)
+            if label not in extras and (38, m["signature"]) in occupied:
+                continue
+            row = m["donor_rows"][38][m["donor_row"]]
+            ds = [m["donor_descriptors"][m["donor_mappings"][n][0]] for n in row[:-1]]
+            keys = tuple(map(role, ds))
+            if not eligible(ds) or keys in seen:
+                continue
+            seen.add(keys)
+            opts = p.candidates(keys)
+            revised, combined, _, analogues = study.compare(keys, opts)
+            if label in extras:
+                checked.add(label)
+                if not revised or list(revised[0]) != extras[label]:
+                    changed[label] = revised[:1]
+                continue
+            if combined or analogues:
+                missing[label] = "study-only"
+            elif not opts:
+                missing[label] = "catalog"
+            elif all(c.issues - {"tx"} for c in opts):
+                missing[label] = "overlap"
+            elif all(c.issues for c in opts):
+                missing[label] = "tx"
+            else:
+                missing[label] = "switch"
+    return dict(checked=len(checked), unchecked=sorted(extras.keys() - checked), changed=changed,
+                missing=len(missing), reasons=Counter(missing.values()), targets=missing)
 
 
 def prototype_key(rank):
@@ -64,6 +125,7 @@ def historical(p, keys, count):
 
 
 def holdout(p, card, source):
+    study = Study(p)
     for ix, keys, gold in p.examples:
         bands = tuple(k.band for k in keys)
         rx = tuple(k.rx for k in keys)
@@ -74,6 +136,7 @@ def holdout(p, card, source):
 
         old, proto, reranked = historical(p, keys, count)
         options = p.candidates(keys)
+        revised, combined, evidence, analogues = study.compare(keys, options)
         accepted = [c.ids for c in options if c.accepted]
         guarded_proto = [c.ids for c in sorted(options, key=lambda c: prototype_key(c.rank)) if c.accepted]
         target = next((c for c in options if c.ids == gold), None)
@@ -96,7 +159,11 @@ def holdout(p, card, source):
                    guarded_proto=position(guarded_proto, gold), guarded_rank=position(accepted, gold),
                    guarded_best=accepted[:1],
                    reasons=",".join(why), overlap=",".join(sorted(overlap(a, b))),
-                   shared=bool(target and target.shared))
+                   shared=bool(target and target.shared),
+                   revised_rank=position(revised, gold), revised_best=revised[:1],
+                   study_rank=position(combined, gold), study_best=combined[:1],
+                   study_witness=evidence.get(gold), study_first_witness=evidence.get(combined[0]) if combined else None,
+                   tx_analogue=analogues.get(gold), tx_choices=list(analogues))
 
 
 def stats(rows):
@@ -115,13 +182,35 @@ def stats(rows):
                 shared=sum(r["shared"] for r in rows))
 
 
+def study_stats(rows):
+    recovered = [r for r in rows if r["study_witness"]]
+    return dict(revised_top=sum(r["revised_rank"] == 1 for r in rows),
+                revised_gains=sum(r["guarded_rank"] != 1 and r["revised_rank"] == 1 for r in rows),
+                revised_losses=sum(r["guarded_rank"] == 1 and r["revised_rank"] != 1 for r in rows),
+                endc_exact=sum(r["study_witness"][1] == r["gold"] for r in recovered),
+                endc_paths=sum(r["study_witness"][1] != r["gold"] for r in recovered),
+                study_covered=sum(r["study_rank"] > 0 for r in rows),
+                study_top=sum(r["study_rank"] == 1 for r in rows),
+                newly_answered=sum(not r["guarded_best"] and bool(r["study_best"]) for r in rows),
+                newly_correct=sum(not r["guarded_best"] and r["study_rank"] == 1 for r in rows),
+                tx_analogue_rows=sum(bool(r["tx_choices"]) for r in rows),
+                tx_analogue_hits=sum(bool(r["tx_analogue"]) for r in rows))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cards", type=Path, nargs="+", help="stock MBN files or RF directories")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--tsv", type=Path, help="write leave-one-band-pair-out ranks")
+    mode.add_argument("--remaining", type=Path, metavar="BUILD_DIR",
+                      help="compare the unmasked study with an experimental all-target build from one RF directory")
     mode.add_argument("--explain", type=int, nargs=4, metavar=("PRIMARY", "RX1", "SECONDARY", "RX2"))
     args = parser.parse_args()
+    if args.remaining:
+        if len(args.cards) != 1 or not args.cards[0].is_dir():
+            parser.error("--remaining needs one stock RF directory")
+        print(json.dumps(remaining(args.cards[0].glob("rf_config_*_0_0.mbn"), args.remaining), indent=2))
+        return
     groups = defaultdict(list)
     for number, source in enumerate(args.cards, 1):
         files = sorted(source.glob("rf_config_*_0_0.mbn")) if source.is_dir() else [source]
@@ -145,7 +234,7 @@ def main():
             writer.writeheader()
             for group, rows in sorted(groups.items()):
                 writer.writerows(rows)
-                print(group, json.dumps(stats(rows)))
+                print(group, json.dumps(dict(**stats(rows), study_only=study_stats(rows))))
 
 
 if __name__ == "__main__":

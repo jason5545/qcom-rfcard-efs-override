@@ -12,7 +12,7 @@ import res_audit
 import res_endc as rf
 import res_twca_routes as routes
 from res_lte_pairs import Planner, Role
-from res_lte_pairs_audit import holdout, stats
+from res_lte_pairs_audit import holdout, remaining, stats
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -62,6 +62,12 @@ class CardTests(unittest.TestCase):
         self.assertEqual([totals[k] for k in ("context", "gained", "lost", "recovered")], [5632, 298, 10, 40])
         self.assertEqual([totals[k] for k in ("guarded_covered", "guarded_proto", "guarded_top", "shared")],
                          [5996, 4716, 4992, 58])
+        gained = [r for r in additional if r["guarded_rank"] != 1 and r["revised_rank"] == "1"]
+        self.assertEqual(sorted(r["bands"] for r in gained), ["(3, 5)"] * 6 + ["(71, 2)"] * 4)
+        self.assertFalse(any(r["guarded_rank"] == 1 and r["revised_rank"] != "1" for r in additional))
+        self.assertEqual(sum(r["study_rank"] != "0" for r in additional), 6482)
+        self.assertEqual(sum(r["study_rank"] == "1" for r in additional), 5331)
+        self.assertTrue(all(r["revised_best"] == r["study_best"] for r in additional if r["guarded_best"] != "[]"))
         print(f"holdout {totals}", flush=True)
 
     @unittest.skipUnless(os.getenv("RF13") and os.getenv("RF15"), "set RF13 and RF15")
@@ -102,6 +108,13 @@ class CardTests(unittest.TestCase):
         self.assertEqual([totals[k] for k in ("rows", "old", "prototype", "context", "lost")], [43, 24, 30, 33, 0])
         self.assertEqual([r["bands"] for r in report if r["new_rank"] > 1 and r["guarded_rank"] == 1
                           and r["context_rank"] == 1], [(5, 1), (5, 3), (8, 1)])
+        # The two examples can predict each other's TX branch, never their own. Neither enables a build.
+        tx = {r["row"]: r for r in report if r["tx_analogue"]}
+        self.assertEqual({ix: r["tx_analogue"] for ix, r in tx.items()},
+                         {4: (3, 18, (68, 61)), 18: (1, 4, (60, 61))})
+        for r in tx.values():
+            self.assertEqual(r["tx_choices"], [r["gold"]])
+            self.assertEqual(r["study_best"], [])
         for a, b in ((20, 28), (28, 20)):
             self.assertFalse(any(c.accepted for c in p.candidates((Role(a, 2, True), Role(b, 2, False)))))
 
@@ -150,6 +163,11 @@ class CardTests(unittest.TestCase):
             self.assertEqual((len(routes.rrc_records(before)), rf.endc_count(before), routes.nrca_count(before)), counts)
             extras = trial["experimental_lte_pairs"]
             self.assertEqual(len(extras), extra_count)
+            study = remaining([base, *donors], out)
+            self.assertEqual((study["checked"], study["unchecked"], study["changed"]), (extra_count, [], {}))
+            self.assertNotIn("study-only", study["reasons"])
+            self.assertEqual(study["targets"]["B38A[3]+B3A[3];A[1]"], "switch")
+            self.assertEqual(study["missing"], 202 if name == "0305" else 162 if donor_ids else 165)
             self.assertEqual(routes.rrc_records(after)[:counts[0]], routes.rrc_records(before))
             self.assertEqual([routes.lte_expression(r) for r in routes.rrc_records(after)[counts[0]:]],
                              [x["expression"] for x in extras])
