@@ -41,8 +41,8 @@ def position(ids, gold):
     return ids.index(gold) + 1 if gold in ids else 0
 
 
-def remaining(files, build):
-    """Check the unmasked experiment against the contributing donors, using only the supplied card directory."""
+def build_inputs(files, build):
+    """Read a merge and resolve its inputs only within the supplied card directory."""
     report = json.loads((build / "summary.json").read_text())
     if "experimental_lte_pairs" not in report:
         raise ValueError("expected a --targets all --experimental-lte-pairs build")
@@ -51,15 +51,18 @@ def remaining(files, build):
     raw = (build / f"{base_card_id(base['path'])}-twca-routed-res.protobuf").read_bytes()
     if routes.sha(routes.build_dat(raw, base["dat"][1])) != report["dat_sha256"]:
         raise ValueError("summary does not match RES")
-    p = Planner(base["raw"], card_cmn(base))
-    study = Study(p)
-    occupied = routes.route_index(raw)[-1]
-    qam = routes.ul_qam_indexes(base["records"])
     extras = {m["expression"]: m["resources"] for m in report["experimental_lte_pairs"]}
     donors = report["donor"] if isinstance(report["donor"], list) else [report["donor"]]
-    seen, checked, changed, missing = set(), set(), {}, {}
+    return base, raw, extras, [by_name[Path(path).name] for path in donors]
+
+
+def requests(base, raw, extras, donors):
+    """Yield one original donor record and its route descriptors per requested LTE role pair."""
+    occupied = routes.route_index(raw)[-1]
+    qam = routes.ul_qam_indexes(base["records"])
+    seen = set()
     for path in donors:
-        donor = read_card(by_name[Path(path).name])["raw"]
+        donor = read_card(path)["raw"]
         for m in routes.match_targets(donor, routes.combo_keys(donor)):
             if m["field"] != 38 or m["status"] != "unique":
                 continue
@@ -75,23 +78,33 @@ def remaining(files, build):
             if not eligible(ds) or keys in seen:
                 continue
             seen.add(keys)
-            opts = p.candidates(keys)
-            revised, combined, _, analogues = study.compare(keys, opts)
-            if label in extras:
-                checked.add(label)
-                if not revised or list(revised[0]) != extras[label]:
-                    changed[label] = revised[:1]
-                continue
-            if combined or analogues:
-                missing[label] = "study-only"
-            elif not opts:
-                missing[label] = "catalog"
-            elif all(c.issues - {"tx"} for c in opts):
-                missing[label] = "overlap"
-            elif all(c.issues for c in opts):
-                missing[label] = "tx"
-            else:
-                missing[label] = "switch"
+            yield label, keys, record, ds, row[-1]
+
+
+def remaining(files, build):
+    """Check the unmasked experiment against the contributing donors."""
+    base, raw, extras, donors = build_inputs(files, build)
+    p = Planner(base["raw"], card_cmn(base))
+    study = Study(p)
+    checked, changed, missing = set(), {}, {}
+    for label, keys, *_ in requests(base, raw, extras, donors):
+        opts = p.candidates(keys)
+        revised, combined, _, analogues = study.compare(keys, opts)
+        if label in extras:
+            checked.add(label)
+            if not revised or list(revised[0]) != extras[label]:
+                changed[label] = revised[:1]
+            continue
+        if combined or analogues:
+            missing[label] = "study-only"
+        elif not opts:
+            missing[label] = "catalog"
+        elif all(c.issues - {"tx"} for c in opts):
+            missing[label] = "overlap"
+        elif all(c.issues for c in opts):
+            missing[label] = "tx"
+        else:
+            missing[label] = "switch"
     return dict(checked=len(checked), unchecked=sorted(extras.keys() - checked), changed=changed,
                 missing=len(missing), reasons=Counter(missing.values()), targets=missing)
 

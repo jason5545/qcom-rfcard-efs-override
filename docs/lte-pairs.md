@@ -1,5 +1,8 @@
 # LTE A+A selection on stock resources
 
+For requests whose base card lacks the necessary resource, see the separate
+[CMN and field-4 reconstruction experiment](cmn-synthesis.md). It runs in memory after a merge.
+
 The optional `--experimental-lte-pairs` pass runs after the last LTE donor and before any 5G steps. It takes only
 requested, uniquely mapped A+A records with one uplink, including the original version of a record lowered by the
 first pass. It skips records and route signatures already covered. Each added row points to two existing 5.31

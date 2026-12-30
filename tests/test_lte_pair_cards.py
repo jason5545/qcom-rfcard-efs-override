@@ -9,7 +9,9 @@ import unittest
 from pathlib import Path
 
 import res_audit
+import res_cmn_synthesis as cmn
 import res_endc as rf
+import res_subband as subband
 import res_twca_routes as routes
 from res_lte_pairs import Planner, Role
 from res_lte_pairs_audit import holdout, remaining, stats
@@ -69,6 +71,19 @@ class CardTests(unittest.TestCase):
         self.assertEqual(sum(r["study_rank"] == "1" for r in additional), 5331)
         self.assertTrue(all(r["revised_best"] == r["study_best"] for r in additional if r["guarded_best"] != "[]"))
         print(f"holdout {totals}", flush=True)
+
+    @unittest.skipUnless(os.getenv("RF13") and os.getenv("RF15"), "set RF13 and RF15")
+    def test_cmn_reconstruction(self):
+        text = subprocess.check_output([sys.executable, ROOT / "tools/res_cmn_synthesis.py", "--validate",
+                                        os.environ["RF13"], os.environ["RF15"]], text=True)
+        counts = json.loads(text)
+        self.assertEqual(counts["cards"], 104)
+        self.assertEqual((counts["rx_rows"], counts["alias_rows"]), (135377, 27769))
+        self.assertEqual((counts["devices"], counts["linked"], counts["resources"]), (24039, 20790, 24041))
+        self.assertEqual(counts["distinct_slots"], counts["resources"])
+        self.assertEqual(counts["roundtrip"], counts["encodable"])
+        self.assertEqual((counts["hidden"], counts["paths"], counts["prefix"], counts["exact"], counts["alias_only"]),
+                         (3960, 2804, 2602, 2545, 34))
 
     @unittest.skipUnless(os.getenv("RF13") and os.getenv("RF15"), "set RF13 and RF15")
     def test_requested_pair_only(self):
@@ -168,6 +183,37 @@ class CardTests(unittest.TestCase):
             self.assertNotIn("study-only", study["reasons"])
             self.assertEqual(study["targets"]["B38A[3]+B3A[3];A[1]"], "switch")
             self.assertEqual(study["missing"], 202 if name == "0305" else 162 if donor_ids else 165)
+            files_before = set(out.iterdir())
+            simulated, result = cmn.experiment([base, *donors], out)
+            self.assertEqual(set(out.iterdir()), files_before)
+            self.assertEqual(after, next(out.glob("*-res.protobuf")).read_bytes())
+            expected = 12 if name == "0305" else 6 if donor_ids else 7
+            self.assertEqual(result["replayed"], expected)
+            self.assertEqual(result["lte"], [counts[0] + extra_count, counts[0] + extra_count + expected])
+            self.assertEqual(result["resources"][2] - result["resources"][1], 2 if name == "0305" else expected)
+            self.assertEqual(result["targets"]["B38A[3]+B3A[3];A[1]"], "switch")
+            forced = result["forced_switches"]["B38A[3]+B3A[3];A[1]"]
+            self.assertEqual({x["port"] for x in forced}, {(62, 19), (63, 24)} if src == "RF13" else {(52, 19)})
+            self.assertEqual(unmatched(simulated), unmatched(after))
+            self.assertEqual(rf.endc_count(simulated), counts[1])
+            self.assertEqual(routes.nrca_count(simulated), counts[2])
+            self.assertEqual(routes.rrc_records(simulated)[:-expected], routes.rrc_records(after))
+            if src == "RF13":
+                self.assertEqual(set(result["unresolved_flags"].values()), {0, 1})
+                self.assertEqual(result["missing_band_inventory"][7]["full_plls"], [])
+                new_paths = {q for row in result["alternate_probe"] for part in row["parts"] for q in part["new_rx_paths"]}
+                self.assertTrue({156, 170} <= new_paths)
+                if donor_ids:
+                    self.assertEqual(result["from_catalog"], {"no_anchor": 85, "catalog": 47, "overlap": 2,
+                                                              "candidate": 4, "switch": 1, "route-flags": 1})
+                    self.assertEqual({p["origin"] for row in result["proposals"] for p in row["parts"]},
+                                     {"stock", "new"})
+                    both = {row["expression"]: len(row["donor_allocations"]["both"])
+                            for row in result["proposals"] if row["donor_allocations"]["both"]}
+                    self.assertEqual(both, {"B48A[3]+B4A[2];A[1]": 4, "B66A[2];A[1]+B48A[3]": 3})
+            else:
+                self.assertEqual(len(result["missing_band_inventory"][7]["inputs"]), 2)
+            print(f"{name} CMN {result['lte']} resources {result['resources']} replay {result['replayed']}", flush=True)
             self.assertEqual(routes.rrc_records(after)[:counts[0]], routes.rrc_records(before))
             self.assertEqual([routes.lte_expression(r) for r in routes.rrc_records(after)[counts[0]:]],
                              [x["expression"] for x in extras])
@@ -189,6 +235,7 @@ class CardTests(unittest.TestCase):
                 return [(f[0], f[6]) for f in routes.protobuf_fields(rrc) if f[0] not in (3, 7)]
 
             self.assertEqual(other_rrc_fields(before), other_rrc_fields(after))
+            self.assertEqual(other_rrc_fields(after), other_rrc_fields(simulated))
             _, ms, tables, idx = routes.route_index(after)
             for extra, r in zip(extras, routes.rrc_records(after)[counts[0]:]):
                 sig = tuple(sorted(map(routes.component_signature, routes.components(r))))
@@ -207,6 +254,16 @@ class CardTests(unittest.TestCase):
                 self.assertEqual(routes.rrc_records(split_raw), routes.rrc_records(after))
                 self.assertEqual(rf.Card(split_raw).rows, new.rows)
                 self.assertEqual(res_audit.audit(split_raw), res_audit.audit(after))
+                donor = routes.read_card(card_path(src, "0543"))
+                front = routes.card_cmn(routes.read_card(base))
+                other = routes.card_cmn(donor)
+                changed, bands, twins, report = subband.add_cmn_sub_bands(front, other)
+                adapted, _ = subband.add_res_twins(simulated, donor["raw"], set(bands), twins,
+                                                    subband.Cmn(other).twins(), all(t["same_chain"] for t in report))
+                subband.check(front, changed, simulated, adapted, other, twins, set(bands))
+                subband.adapt(changed, twins, True, False, True)
+                self.assertEqual(routes.rrc_records(simulated), routes.rrc_records(adapted))
+                self.assertEqual(rf.Card(simulated).rows, rf.Card(adapted).rows)
             print(f"{name} LTE {counts[0]} -> {len(routes.rrc_records(after))}, "
                   f"EN-DC {rf.endc_count(after)}, NR-CA {routes.nrca_count(after)}, "
                   f"replay {extra_count}/{extra_count}, pre-existing unmatched {len(unmatched(stock))}", flush=True)
