@@ -2690,3 +2690,10 @@ physical config at `r19+0x1f8`) and does not read the `[rfc_common+0x37c]` self-
 above. Running it in the emulator requires a populated `rfc_common`/factory context and was not done; this is the
 remaining gate to test with a 540 physical record (especially `217:33e/33d` rev 0 against the phone's rev 1) and a
 skipped/absent `3c6:8a`.
+
+**Trying `c631568c` alone (run, blocked on context).** Calling `rf_device_factory`'s device routine `c631568c` with
+gutted arguments in the emulator enters `c5e19a24` (jump to the external/OS helper chain and then an unmapped
+`0xec490008`), and with `c5e19a24` stubbed to return 0 it takes the no-context branch at `c63156d0` to `c6315e40`.
+Its argument 0 selects an entry in the global registry at `0xc36f9850` (zero in a cold emulator) and it calls
+`c5c04774` on that entry; the routine therefore needs a populated `rfc_common`/factory context before it can be
+asked whether a 540 physical record is accepted. No result for the 540 records was obtained from this attempt.
