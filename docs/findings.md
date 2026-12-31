@@ -2479,3 +2479,51 @@ The metadata block at hash-segment `0x40..0x11f` is also checked against the har
 - The card signature scheme itself is not cryptographically old: P-384 ECDSA with SHA-384 (certificates valid 2023-06-13 to 2043-06-08). The MBN v7 container is the legacy part, not a weak hash/key.
 
 **Not established.** The actual fuse words on the phone were not read this round; the shadow values above are the ones stock 513 needs and the metadata/chip values are read from the stock card. Whether the real verifier's `a968d880` gives the same verdict as the Python ECDSA check was not run through the internal hardware/crypto driver (only the caller's inputs and return contract were reproduced). The fuse bit 4 and the shadow contents on a real phone are inferred, as Auth_EN was in the tenth round; no phone access or write was done.
+
+### Stock foreign cards: filename selection, BID file and the RFFE skip switch (2026-12-31, twelfth round)
+
+The previous round closed "rebuilt card with an old signature" and left three stock signed cards with the exact `b7U + b3 + n78U` row as the only card-image route. This round asked what the modem actually requires in order to pick such a card and accept it: the filename selector, the inputs that feed it, and the hardware RFFE comparison. Everything below was run or read offline; no phone was touched and no card was changed.
+
+**Stock cards pass the real authentication routine.** `auth_run.py` was run on the stock files in the 17.0.0.100 CN firmware: 512, 513, 540, 541 and 542 all return `0x2ecb770` (ACCEPTED), with the same 3,992-byte hash segment, v7 header and three P-384 checks as 513. So the signature gate is open for 540/541/542 without any modification; their remaining problem is hardware and selection, not signing.
+
+**The selector is a pure lookup on three numbers, and it was run.** `c4a9dfdc` is the routine that turns `(hwid, fsid, bid)` into an MBN filename. `tools/emu/op12-emu/emu6/card_select_probe.py` calls it with only the logging and helper boundaries stubbed:
+
+```
+502 -> 502_0_0.mbn   503 -> 503_0_0.mbn   510 -> 510_0_0.mbn   511 -> 511_0_0.mbn
+512 -> 512_0_0.mbn   513 -> 513_0_0.mbn   516 -> 516_0_0.mbn   517 -> 517_0_0.mbn
+540 -> 540_0_0.mbn   541 -> 541_0_0.mbn   542 -> 542_0_0.mbn
+600 -> 600_0_0.mbn   608 -> 608_0_0.mbn   820 -> 820_0_0.mbn
+```
+
+For a known hwid with `fsid = bid = 0` the static branch reads the name directly from the string table. If either of the other two numbers is nonzero or the hwid is not in the table, the fallback at `c4a9e314` checks `hwid <= 0xfff`, `fsid <= 0xff`, `bid <= 0xf` and formats `%lu_%lx_%lx.mbn`; that branch uses the same three arguments. The card content is not consulted to choose the name.
+
+**Where those three arguments come from.** In `c4822c88` (the `rfc_autogen_factory` path), the call to `c4a9dfdc` receives the first two numbers from the 16-byte block at `0xc3ad4d57` (copied by `c4585e6c`), and the third from the word at `0xc3c8afb1+6`. Running `c4822c88` in the emulator with marker words at `0xc3ad4d57` confirmed the mapping: the dwords at `0xc3ad4d5b` and `0xc3ad4d5f` arrive as the first two arguments, and the config block word arrives as the third. Those two locations are therefore the **RFNV HWID and FSID**; they are the two numbers `rfcommon_core_rfcard_data_init` compares against the RFHW EEPROM HWID at `0xc3c8afb1+0x16`, and the card filename selector is downstream of them.
+
+**BID has an EFS input.** `c4823dc8` is the BID initialisation path. It builds the 20-byte path name from data fragments at `0xc447c758` (`_cmw_bid`) and `0xc447c760` (`/rfc/rfc`), appends `.dat` at `c4823e64`, and calls the EFS helper `c4506420`. Running it with an EFS stub printed the exact request:
+
+```
+EFS_GET path='/rfc/rfc_cmw_bid.dat'
+```
+
+The file does not exist in the real OnePlus 12 EFS dump (`/rfc/` has only `rffe_scan`), so the stock phone takes the default BID 0. This is a real EFS-controlled input for the `bid` argument; the `hwid` and `fsid` inputs sit in the BSS block read through `c4585e6c`, and no writer to `0xc3ad4d5b`/`0xc3ad4d5f` was found in the loaded code by direct address search. Their source is still open; `rfc_common_nv.c` reads compressed RFC NV data, but the item ID and whether EFS can overwrite it were not traced this round.
+
+**What the RFFE skip switch does (run).** `rffe_read_device_info` (`c4560d80`) has two paths. With the caller's config word `+0x24` bit 31 clear and `gp+0x29d5 == 0`, it calls the RFFE scan helpers `c45373f8`, `c4560a8c` and `c4560a98` (five calls in the probe). With **either** `memw(cfg+0x24) & 0x80000000` or `memb(gp+0x29d5) != 0`, it makes zero hardware calls and writes the card's AG fields directly (probe outputs `[0x1111, 0x22, 0x2222, 0xff]`). The QDB message at that branch is `rffe_read_device_info(): Skip check is enabled,returning back rfc ag data` (rf_rffe_common.cpp line 2353). The reader `c458c5e0` requests `/rfc/rffe_skip_check.dat` through the same EFS helper; the path from that file to `gp+0x29d5` was not run, so "the file sets this global" is an inference from the two halves, not a verified link.
+
+**Hardware comparison of the 540/541/542 front end.** The 0x40-byte RFFE records in each legacy card were parsed and matched as 7-tuples `(type, bus, maker, product, revision, default_usid, assigned_usid)` against the phone's `rffe_scan.dat` (21 records):
+
+| Card | Records | Phone devices absent from card | Card devices absent from phone |
+|---|---:|---:|---:|
+| 513, 512 | 21 | 0 | 0 |
+| 540, 541, 542 | 21 | 12 | 12 |
+| 516, 517 | 18 | 13 | 10 |
+| 502–508 | 18–19 | 13–16 | 10–14 |
+
+So the EU cards differ from the CN board on 12 of 21 RFFE entries, not only in a count. The B3/B7/n78 routes also use different signal-path numbers: e.g. 540's `b7U` row 151 uses RX paths 84/87 and TX 95, `b3` row 514 uses RX 68/71, and `n78U` row 19 uses RX 178–181 and TX 183, whereas 513's B7/B3/n78 routes use its own paths 60–72, 130–135. Thus loading 540 gives a table built around the aa579 path/device numbering; an EFS route table for a 540 card would have to be written against 540's path tables, and some of the front-end devices still differ physically. A stock 540 row is not directly usable on the CN board.
+
+**What this changes.**
+
+- The signature is not the only gate for a stock foreign card, but the card selector is a clean three-number function and has no signed-card dependency of its own. Its inputs are HWID, FSID and BID; BID is demonstrably EFS-fed (`/rfc/rfc_cmw_bid.dat`), while HWID and FSID are still of unknown origin/writability.
+- `/rfc/rffe_skip_check.dat` has a real skip path in `rffe_read_device_info` which returns the card's AG data without touching the RFFE buses; the file is queried from EFS. Whether this is enough for the full `rfc_common` init (beyond this one device-info function), and how it interacts with `/rfc/ignore_eeprom.dat` (`c4823330`) and the EEPROM-vs-NV checks, was not run.
+- The 540/541/542 cards do carry the exact B3+B7+n78 EN-DC rows and the signature passes, but their RFFE list and route path numbers differ substantially from the CN hardware, so the "renamed stock card" path still needs per-device hardware compatibility work. It is not yet a working card swap.
+
+**Next checks.** (1) Trace the writer of `0xc3ad4d5b/0xc3ad4d5f`: run the `rfc_common_nv`/QCN loader with an EFS/NV capture to identify the NV item and whether EFS can replace it; also test the simpler rename experiment in the emulator (stock 540 bytes under the `513_0_0.mbn` name via the DLFS directory redirect) against `rfcard_data_init`/`rfcard_init` to see whether the card-internal HWID is compared. (2) Run `rfc_common_init` with card 540 and the skip-check file present to find any remaining RFFE/EEPROM rejection. (3) Only if those close, evaluate the `c458c5e0` parser's required file contents and the `/rfc/ignore_eeprom.dat` semantics.
