@@ -2697,3 +2697,11 @@ gutted arguments in the emulator enters `c5e19a24` (jump to the external/OS help
 Its argument 0 selects an entry in the global registry at `0xc36f9850` (zero in a cold emulator) and it calls
 `c5c04774` on that entry; the routine therefore needs a populated `rfc_common`/factory context before it can be
 asked whether a 540 physical record is accepted. No result for the 540 records was obtained from this attempt.
+
+**`c631568c` is the device-object factory, not a record comparison (read).** Its body (`c631568c`–`c6315e40`) builds
+and registers a physical device object: it reads the 6-entry band list at `r16+0x146b0`, selects by the caller's
+tech/band bytes, calls `c5c04774`/`c62f0ba4` on the global factory registry at `0xc36f9850`, and later calls
+`c6319648`, `c63192d4`, `c63197f4` and `c6317900` to allocate/insert the device object. The `M_ID`/`P_ID`/`P_REV`
+check is buried inside that object construction path; there is no small standalone comparator to call with a 540
+record. A cold emulator has an empty `0xc36f9850` registry and no `rfc_common` object, so populating enough context
+to run `c631568c` means reconstructing the relevant part of `rfc_common_init`/`create_cmn_rf_devices` first.
