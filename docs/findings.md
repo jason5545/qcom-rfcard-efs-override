@@ -2527,3 +2527,127 @@ So the EU cards differ from the CN board on 12 of 21 RFFE entries, not only in a
 - The 540/541/542 cards do carry the exact B3+B7+n78 EN-DC rows and the signature passes, but their RFFE list and route path numbers differ substantially from the CN hardware, so the "renamed stock card" path still needs per-device hardware compatibility work. It is not yet a working card swap.
 
 **Next checks.** (1) Trace the writer of `0xc3ad4d5b/0xc3ad4d5f`: run the `rfc_common_nv`/QCN loader with an EFS/NV capture to identify the NV item and whether EFS can replace it; also test the simpler rename experiment in the emulator (stock 540 bytes under the `513_0_0.mbn` name via the DLFS directory redirect) against `rfcard_data_init`/`rfcard_init` to see whether the card-internal HWID is compared. (2) Run `rfc_common_init` with card 540 and the skip-check file present to find any remaining RFFE/EEPROM rejection. (3) Only if those close, evaluate the `c458c5e0` parser's required file contents and the `/rfc/ignore_eeprom.dat` semantics.
+
+### The legacy card's RFFE device map, and the 540 front end against the phone (2027-01-01, thirteenth round)
+
+This round closes the two inputs the twelfth round left open — the origin of the RFNV HWID and the device map behind
+the foreign card's paths — and corrects the hardware comparison made there. Everything below was read, decoded or
+run offline; no phone was touched and no EFS item was written.
+
+**The NV item is 0x7127 and the replacement is a 16-byte zlib stream.** The real EFS dump has
+`/nv/item_files/rfnv/00028967__E1FF_F`, 16 bytes `789c6360606060646280030000320004`; zlib-decompressing gives
+`00000000010200000000000000000000`. Dword +4 is `0x201` = 513, dword +8 is FSID 0. For HWID 540 the raw block is
+`000000001c0200000000000000000000` and its zlib encoding is `78da636060609061628003000176001f` (16 bytes, round
+trip checked). The vendor loader `rfc_cmw_nv_get_rfc_nv_data` (`c4d4234c`; source lines name `rf_card_config_nv`)
+reads NV item `0x7127` (`28967`) and `0x71d9` (`29145`); in the emulator with the 540 payload returned for `0x7127`,
+`0xc3ad4d57` becomes `000000001c0200000000000000000000` and the memscpy copies 16 bytes into it
+(`tools/emu/op12-emu/emu6/nv28967_probe.py`). Combined with the selector and validation runs of the twelfth round
+(`c4a9dfdc(540, 0, 0)` → `540_0_0.mbn`; `rfc_mbn_validation` `c4822fe8` accepts a 540 `cmn_properties` when the
+expected HWID is 540 and rejects mismatches; the stock 540/541/542 signatures return `0x2ecb770`), the filename
+selection, HWID/FSID/BID validation and signature gate are open for a stock 540/541/542 card without changing its
+signature. The remaining questions are RF hardware and initialization.
+
+**Correction: the RFFE record table is larger than 21 records.** The twelfth round compared "21 records" because
+both tables were read as fixed-length lists. The getter `get_phy_device_cfg` (`0x1e254` on 513 → `0x1ea00`;
+`0x28edc` on 540 → `0x299c8`) returns a 0x40-byte header followed by 64-byte records until a `0xffffffff` sentinel:
+
+| Card | Entries incl. sentinel | Real RFFE devices | Placeholder slots (maker=product=0, w4=0x200) |
+|---|---:|---:|---:|
+| 513 | 22 | 21 | 0 |
+| 540 | 31 | 23 (21 ordinary + 217:688, 217:68b) | 7 (indices 22–28) |
+| 541, 542 | 33 | 25 (same base + two 3c6:83) | 7 |
+
+The placeholders are valid index targets in the logical table but carry no maker or product and have `w4=0x200`
+instead of `0x202`; they are not devices that appear in `rffe_scan.dat`. Likewise `get_logical_device_cfg`
+(`0x1e260` → `0x1efc0` on 513; `0x28ee8` → `0x2a1c8` on 540) returns 20-byte entries
+`(kind, device, port, index, extra)` until a kind-`0xff` sentinel: 79 entries on 513 and 111 on 540/541/542 (the
+twelfth round stopped at the first kind `0xb`, which is a real entry kind). `index` is 1-based into the RFFE record
+table; the PA entries (kind 3/2, devices `0x6f`/`0x6e`) hit exactly the type-`0x6f`/`0x6e` records.
+
+**The signal-path chain format was decoded and validated against the phone scan.** `get_sig_path_table_cfg`
+(513 `0x1e678` → `0x2d260`, 177 paths; 540 `0x292e0` → `0x44164`, 347 paths) returns a header (count, pointer to
+entries) and 8-byte entries `(path, 0, 68-byte_struct_pointer)`. The 68-byte struct carries two pointers at +52 and
++64 and counts at +56/+60. The chain sits at `ptr2 + 0x58`: `count - 2` records of 44 bytes each, whose first four
+words are `(kind, device, port, x)`. Looking `(kind, device, port)` up in the logical table gives the physical record.
+With this reader, all 498 elements of the 177 paths of card 513 resolve to a record that matches one of the 21
+devices of the phone's `rffe_scan.dat` exactly (type, bus, maker, product, revision, default/assigned USID), apart
+from 47 kind-7/device-`0x30` transceiver elements which carry no record; there are no placeholders and no unmatched
+elements. The phone scan and 513's 21 records are identical as sets. This is both a check of the decoder and of the
+claim that `rffe_scan.dat` is the 513 front end.
+
+**What the 540 B3+B7+n78 routes actually ask for.** In 540 the B3A+B7A+n78A routes that use resource rows 151 (B7
+2RX with UL; RX 84/87, TX 95), 514 (B3 2RX; RX 68/71) and 19 (n78 4RX with UL; RX 178–181, TX 183) resolve as
+follows (the chain of each path; a card record matches the phone if type, bus, maker, product and revision match):
+
+| Path | Band / role | Chain records (maker:product@bus/rev) | Against the phone scan |
+|---|---|---|---|
+| 87 | B7 RX | 3c6:82@21/r0, 217:41d@22/r31, 217:82b@22/r12 | all present |
+| 84 | B7 RX | 3c6:82@21/r0, 3c6:2b@23/r0 | product/bus present; card `assigned_usid` 3 vs scan 5 (default USID is 3 on both; the scan's 5 belongs to the active 513 card) |
+| 68 | B3 RX | 3c6:82@20/r0, 3c6:8a@22/r0 (twice) | `3c6:8a` is absent from the phone |
+| 71 | B3 RX | 217:41d@23/r31, 217:82b@23/r12 | phone has both only on bus 22 |
+| 95 | B7 TX | 217:33e@21/r0, 217:33d@21/r0, 3c6:82@21/r0, placeholder i25, kind7 | PAs are rev 1 on the phone; placeholder has no device |
+| 178/179/180/181 | n78 RX | 217:714@20/r220 (178), none (179), 217:827@23/r16 (180), none (181) | all present / empty chain (like stock 513 path 131) |
+| 183 | n78 TX | 217:33e@20/r0, 217:33d@20/r0, 217:714@20/r220, kind7 | PAs are rev 1 on the phone; 714 present |
+
+Every B3+B7+n78 route in 540 (22 routes in `lte_nr5g_3cc` across nine resource-row sets) uses at least one of the
+mismatches above. One route set is much closer than the default B7-uplink rows: routes 264 and 267
+(`b3U1` row 468, `b7` row 49, `n78U1` row 380) use B3 RX 277/66, B7 RX 239/86, n78 RX 178–181 and TX 74/183. All
+eight RX paths match the phone exactly; the only mismatch is the PA stepping in TX 74 and TX 183
+(217:33e/217:33d rev 0 on the card vs rev 1 on the phone), with no missing product and no placeholder. That route
+corresponds by its band groups and uplink mix to the card's B3A+B7A+n78A row 422 (uplink on B3 and n78, no UL on
+B7).
+
+**No stock donor card has both the combination and the phone's front end.** Parsing the RFFE tables of all 34
+cards in the CN firmware and matching them to the phone scan gives: 512 and 513 match 21/21 records exactly, 511
+17/23, 510 16/26, and every other card 12 or fewer exact matches. The twelve cards carrying B3A+B7A+n78A rows
+(502–508, 516, 517, 540–542) have 23–28 real records of which only 7–11 match the phone exactly (10–13 when bus
+and USID are ignored); 541 and 542 share 540's base list plus two 3c6:83 records. So there is no
+stock signed card whose RFFE list equals the CN board and whose combination table contains B3+B7+n78; 540 and its
+siblings are built for the aa579 front end (3c6:8a, 3f3:2d, 3aa:a9, 338:e, duplicated bus-23 41d/82b, placeholder
+slots), not for the aa545 board.
+
+**`/rfc/rffe_skip_check.dat` is a simple byte list, run in the emulator.** `rfc_get_pysical_device_status_from_efs`
+(`c458c5e0`) requests the EFS item from the string at `0xbfcb1e54` (`rfc/rffe_skip_check.dat`; the string itself
+has no leading slash, while the twelfth round recorded the EFS path as `/rfc/rffe_skip_check.dat`), allocates the
+file, reads it with `c452006c`, and then calls `rfdevice_efs_read_byte`
+(`c454ed60`) for every byte offset. Each byte is a 1-based physical-device index; it is compared with the card's
+device count (argument r2 of the function), rejected with the QDB message
+«skip_efs_file_size %d exceeds RFC_PHYSICAL_DEVICE_SKIP_CHECK_EFS_SIZE_MAX» if the file is larger than 100 bytes,
+and with «physical_dev_index=%d is greater than phy device count present in rfc %d» if the index exceeds the count.
+Valid bytes are passed one at a time to `c45aa9e4` / `c45aaa30` (the status-list update). The emulator probe
+(`tools/emu/op12-emu/emu6/rffe_skip_file_probe.py`) returned 0 for an absent file and no entries; for bytes
+`01 02 03` with phy count 31 it appended 1, 2 and 3; byte 40 with count 31 was rejected with the vendor message and
+not appended; 100 bytes were accepted and 101 bytes rejected by the size check. The caller is
+`create_cmn_rf_devices` (`c4587760`), which calls it once during the device-creation sequence. What the resulting
+list is used for (whether listed devices skip creation or only the AG/device-ID check) was not traced this round; the
+QDB strings also contain a separate `rfc_intf::is_nv_based_skip_check_enabled` path (rfc_cmw.cpp lines 22287–22340)
+that was not decoded.
+
+**What this changes.**
+
+- The non-signature route is now specific: EFS NV item `00028967` (zlib-compressed 16 bytes, HWID at +4) selects
+  `540_0_0.mbn`; the stock 540/541/542 signature passes; the `cmn_properties` HWID/FSID/BID/version check passes.
+- The foreign card does not match the CN RFFE board: 540 has 23 real devices of which 9 match the phone scan exactly
+  (11 ignoring the two USID fields), 14 differ or are absent, plus 7 placeholder slots. All 22 B3+B7+n78 routes in
+  the card have at least one mismatch: the B7-uplink route through rows 151/514/19 uses `3c6:8a` and the bus-23
+  `41d`/`82b` copies which the phone lacks, and every TX path uses PA rev 0 while the phone reports rev 1 (several
+  TX paths also name a placeholder). One B3-uplink route (rows 468/49/380) avoids every mismatch except the PA
+  revision; its RX side is entirely CN-compatible.
+- Because every donor card with B3+B7+n78 has the same class of front-end mismatch, this is a hardware-compatibility
+  problem, not a signature or filename problem. Any next step has to test whether the card can be brought up with
+  `/rfc/rffe_skip_check.dat`, what the skip list actually skips, and whether a PA revision-0 driver/config can drive
+  the phone's revision-1 part — the route 468/49/380 gives the smallest test case (only the two PA PNs differ).
+- The EFS route table can only select routes inside a loaded card; it cannot change the card's combination table or
+  its RFFE list. For a 540 card its filename/header would have to use hwid 540 (`radio_resources_selection_table_hw0540_fs0000`
+  if the name is built from the active hwid), and `efs_rw.py`'s allowlist does not currently include that legacy
+  name or `/rfc/rffe_skip_check.dat` (it only allows `/rfc/NNNN_0_(res|cmn).dat` and the blacklist/NV items), so a
+  phone-side test would need an allowlist change first.
+
+**Next checks.** (1) Trace how `create_cmn_rf_devices` consumes the `rfc_get_pysical_device_status_from_efs` list:
+does a skipped physical index avoid device creation, or only the AG/manufacturer/product/revision check in
+`rffe_read_device_info` / `rf_device_factory`? Does a skipped device still get a driver object from card data?
+(2) Decode `is_nv_based_skip_check_enabled` and its per-logical-device NV input. (3) Run the vendor
+`validate_devices_on_sigpath` / `rf_device_factory_create_phys_device` on the card 540 route 468/49/380 with the
+phone scan and a skip list, to see whether rev 0 vs 1 is the only remaining rejection and whether TX 74/183 can be
+instantiated. (4) Only if that works, evaluate writing the NV 28967 payload plus skip/route items and booting the
+modem; none of this has been tried on a phone.
