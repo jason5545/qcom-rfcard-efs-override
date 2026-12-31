@@ -2681,3 +2681,12 @@ the file sets that global is withdrawn. The status array is also copied into a d
 region), which does not gate anything. The creation/validation of RFFE devices (`rf_device_factory`,
 `validate_devices_on_sigpath`) happens before this status is used and was not shown to consult it; that is the next
 gate to run for the stock 540 card.
+
+**Device creation gate located, not yet run.** `rf_device_factory`'s per-physical-device construction path is the
+call `c630f560` → `c6314aa8` (log strings at QDB addresses `0xc6314b07`/`0xc6314c12` .. «rf_device_factory ERROR with
+RFFE Physical device ID %d instance %d M_ID %d P_ID %d P_REV %d. Cannot use RFC»). That routine works on the
+factory/device-object context (`r16+0x33a90` / `r16+0x33a9c`, the scan/RFFE tables at `r17+0x7b8`, and the card
+physical config at `r19+0x1f8`) and does not read the `[rfc_common+0x37c]` self-calibration status byte traced
+above. Running it in the emulator requires a populated `rfc_common`/factory context and was not done; this is the
+remaining gate to test with a 540 physical record (especially `217:33e/33d` rev 0 against the phone's rev 1) and a
+skipped/absent `3c6:8a`.
