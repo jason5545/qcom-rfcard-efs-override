@@ -2651,3 +2651,33 @@ does a skipped physical index avoid device creation, or only the AG/manufacturer
 phone scan and a skip list, to see whether rev 0 vs 1 is the only remaining rejection and whether TX 74/183 can be
 instantiated. (4) Only if that works, evaluate writing the NV 28967 payload plus skip/route items and booting the
 modem; none of this has been tried on a phone.
+
+### Where the `/rfc/rffe_skip_check.dat` list actually lands: per-device status, consumed by self-calibration (2027-01-01, follow-up)
+
+The thirteenth round left open what the byte list does after `rfc_get_pysical_device_status_from_efs` returns it.
+Following the caller `create_cmn_rf_devices` (`c4587760`) shows that the list does **not** feed `gp+0x29d5`.
+
+`create_cmn_rf_devices` builds a 12-byte status record per physical device at `[rfc_common + 0x37c]`
+(`memw(r16+0x37c)`, count at `memw(r16+0xbc)`): initially `+4 = 0`, `+8 = 0xff` (`c4587714`, `c4587720`), +0 holds
+the created device object pointer. After device creation it calls `rfc_get_pysical_device_status_from_efs`
+(`c458c5e0`) with the output list in two words at stack `+0x40` (start) and `+0x44` (end), then walks the list
+(`c4587c98`..`c4587cb8`): for each byte matching the current physical device index (`memb(r29+0xa7)`) it writes
+`memb(status_record + 8) = 1`. Device creation itself sets the status byte to 0 on success (`c4587b38` region) and
+some paths set 2. So status 1 is the "listed in the EFS file" state.
+
+The only decision use found for that status byte outside `create_cmn_rf_devices` is
+`rfc_intf::do_internal_device_calibration_top` (`c4d459b0` region; the log strings resolve to QDB addresses
+`0xf9ea244e` «rfc_intf::do_internal_device_calibration_top Phyiscal device NOT available for Self calibration» and
+`0xf9ea2af8` «Tuner phyiscal device NOT available for Tuner Self cal»):
+- its first loop (`c4d45a90`..`c4d45ae4`) walks all physical devices, reads `status_record+8`, and when it is
+  non-zero logs the "NOT available for Self calibration" message and skips the self-calibration of that device
+  (when the status is zero it requires the device object at `status_record+0` and runs calibration);
+- its later loop (`c4d45d6c`..) checks a logical-device entry's physical index, reads the same status byte and skips
+  the tuner/transceiver self-calibration path when non-zero.
+
+Thus the EFS file suppresses per-device **self-calibration**; it does not by itself change `rffe_read_device_info`'s
+skip branch (`gp+0x29d5`) and no direct store to `gp+0x29d5` was found in the loaded code. The earlier suggestion that
+the file sets that global is withdrawn. The status array is also copied into a diagnostic structure (`c4596d80`
+region), which does not gate anything. The creation/validation of RFFE devices (`rf_device_factory`,
+`validate_devices_on_sigpath`) happens before this status is used and was not shown to consult it; that is the next
+gate to run for the stock 540 card.
