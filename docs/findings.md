@@ -2742,3 +2742,47 @@ earlier note that it was `c4587760` was the interior call to `c458c5e0`) must ru
 Also `rfc_get_efs_rfdevice_settings_path` (`c4586ca8`) consumes `rffe_read_device_info` output — the card's AG fields when the skip
 switch is on, or scanned values when it is off — so the skip switch changes the M_ID/P_ID/P_REV values seen by the callers but is
 not itself the validator; that distinction remains to be tested once the device tables exist.
+
+### Running `c458554c` on every 513/540 record: what it checks, what the emulator can and cannot show (2027-01-01, continued)
+
+A reusable probe is in `tools/emu/op12-emu/emu6/rffe_record_probe.py`. It calls `c458554c` (the
+per-record check that prints the RFFE M_ID/P_ID/P_REV error) with each non-sentinel 64-byte record of
+the stock 513 and 540 cards. For the PA types 0x6e/0x6f (and the other types in its switch range)
+`c458554c` calls `c455fe20`; for a normal record (`w4` low byte 2) `c455fe20` tail-calls the USID
+program routine `c45600c8`, which builds a 0x24-byte descriptor from the record and calls
+`c455fe0c` → `c44cbf38(descriptor, bus)` unless `gp+0x297d != 0`.
+
+Run results (same boundary stubs as `auth_run.py`; no phone touched):
+
+| mode | 513 records | 540 records |
+|---|---|---|
+| `skip` (`gp+0x297d=1`) | 21/21 return 1 | 23/23 real records return 1; the 7 placeholder records (type 0x5e, w4=0x200, low byte 0) go to another branch and hit the trap0(#7) log path |
+| `bus2` (`gp+0x297d=0`, synthetic word `0xc3f8c0f4=2`) | 10 records return 0, 11 hit other unloaded-table branches | 6 records return 0, 24 hit other branches |
+| `fakewrite` (`bus2` plus `c4537314` returning 0) | 10 records return 1, 11 other branches | 11 records return 1, 19 other branches |
+
+What the `bus2` failure is: `c44cbf38` reads `memw(0xc3f8c0f0 + (bus>>5)*4)` and requires it to be
+greater than `bus & 0x1f`; the table is in the emulator's unloaded BSS gap. With `0xc3f8c0f4 = 2` it
+passes the bounds test and enters `c4537314` (the RFFE write path: `c44b57fc` → `c44b5910` →
+`c44c61a8` → `c449a7a4` → `c44c6204` → `c44c6330`), which returns error 2 because there is no
+RFFE device model; `c45600c8` logs `Fail to write to hw: Error %d` (`rf_rffe_common.cpp:1714`) and
+`USID Program: rffe_bus = ... default usid=... assigned_usid=... prd_id=... mfg_id=... prd_rev=...`
+(line 1232), returns 0, and `c458554c` logs the `rf_device_factory.cpp` M_ID/P_ID/P_REV message.
+
+With `gp+0x297d=1` the descriptor call is skipped and **every real RFFE record of both cards returns
+1**; the record's maker/product/rev are not compared against a supported list in this path. So the
+M_ID/P_ID/P_REV line is diagnostic of the record whose programming step failed, not the result of
+an explicit card-vs-phone comparison inside `c458554c`. What is still missing to decide the 540 case
+is the real RFFE bus/USID response model (or a later read-back check); the emulator has neither.
+
+As a static input to that model, matching the 540 real records to the phone's 513 scan by
+`(type, bus, assigned_usid)` gives 15/23 slots present, 8 absent and 6 present with a different
+maker/product/rev:
+
+- absent slots: `3c6:8a@b22/usid5`, `3f3:2d@b20/usid15`, `217:41d@b23/usid12`,
+  `217:82b@b23/usid8`, `3aa:a9@b23/usid9`, `338:e@b20/usid8`, `217:688@b24/usid14`,
+  `217:68b@b24/usid13`;
+- same slot, different part: the four PA records `217:33e/33d@b20,b21` (rev 0 vs 1),
+  `217:81f@b22/usid7` (rev 0x220 vs 0x210), and `3c6:2b@b23/usid3` (phone slot holds `217:827` rev 0x10).
+
+That list is a prediction of where USID programming/read-back would fail on hardware; it has not
+been run on the phone.
