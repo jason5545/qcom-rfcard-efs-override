@@ -2786,3 +2786,40 @@ maker/product/rev:
 
 That list is a prediction of where USID programming/read-back would fail on hardware; it has not
 been run on the phone.
+
+### Inside the RFFE USID-program transaction: the descriptor and the missing controller queue (2027-01-01, continued)
+
+Tracing the `c458554c` → `c455fe20` → `c45600c8` path one layer further (same `rffe_record_probe.py`
+record `217:33e@bus0x20`, 540 rev 0):
+
+- `c45600c8` builds a 0x24-byte descriptor at stack `+0x14` and calls `c455fe0c` → `c44cbf38`.
+  For `217:33e` the descriptor bytes `+0x18..+0x1b` are `3e 17 26 03` = 32-bit `0x0326173e`:
+  product low byte `0x3e`, maker low byte `0x17`, `(maker>>4 & 0xf0) | assigned_usid` = `0x20 | 6`,
+  product high byte `0x03`. The revision (`+0x24`) is **not** included in this descriptor.
+  The descriptor also carries `bus` (`+0x14` low byte = `0x20`), `default_usid` (`+0x28` low byte, `0x06`),
+  the register word `0x1d` and opcode bytes `04 01`.
+- `c44cbf38` checks the bus table `memw(0xc3f8c0f0 + (bus>>5)*4) > (bus & 0x1f)`, then jumps to
+  `c4537314` → `c44b57fc`, a queued RFFE transaction submitter. `c44b57fc` takes a 0x680-byte slot
+  (global region around `0xc085e5b8`; template copy at `c085e5ac`), fills it in `c44c61a8`, and
+  checks `memw(0xc3f8c0d8 + (bus>>5)*4) != 0` (a per-bus context pointer array); with that pointer
+  null it returns 2 early.
+- Supplying a synthetic `c3f8c0f4 = 2` and a zeroed 0x4000-byte buffer as `c3f8c0dc` gets past that
+  check: `c44c61a8` → `c44c6350` → `c44c63f8` → `c44c63ac` → `c44c0a00` with
+  `r0 = 0x20 (bus), r1 = 0x06 (USID), r2 = 0x1d (register), r3 = 0x0326173e (the descriptor word)`.
+  So the transaction being submitted is an RFFE write to register 0x1D for bus 0x20 / USID 6 with
+  the maker/product/assigned-USID word. After that the call enters the common-code OS services
+  (`c44b5498` → `a98176bc` malloc of 0x20 → `a9293560` → …) and dies at `trap0(#7)` (`a97fc4e8`),
+  because the controller/OS side is not in the emulator.
+
+Both `0xc3f8c0d8` and `0xc3f8c0f0` are part of the RFFE driver state that only the real boot
+initializes; no writer to them was found in the loaded image as a simple constant store (they are
+filled through computed pointers in the RFFE init code around `c493xxxx`, e.g. `c4935c48` stores
+into `c3f8c0f0 + r17*4`). Running the USID program therefore cannot be completed in the cold
+emulator without the controller driver/OS model, which is outside the existing probes.
+
+What this settles (read from the code, not a hardware verdict): the value submitted by the USID
+program encodes bus, default/assigned USID, maker and product, but not the revision. The phone-side
+mismatch that can block this command is therefore the missing RFFE parts on the CN front end (7 of
+540's 23 real records name parts the phone's 513 scan does not contain) and bus/USID slot conflicts;
+the PA rev-0-vs-rev-1 difference does not enter this particular descriptor. This does not rule out
+another check later in `rf_device_factory` that does use the revision; it remains untested on hardware.
