@@ -12,6 +12,12 @@ Modes (MODE=...):
   fakewrite like bus2, but c4537314 returns 0 (simulated bus write success) to see what c458554c
             does after a successful USID program.
   w1        gp+0x297d = 0, table word = 1 (bounds path in c44cbf38).
+  model     MODEL ONLY: table[1] = 0x20 (allows every bus 0x20..0x3f) and c44b57fc (the RFFE
+            transaction submitter) is replaced with a phone-scan model: the transaction succeeds
+            when the phone's rffe_scan.dat has a device with the same (bus, maker, product) as the
+            descriptor; revision and USID are ignored.  This is not vendor code running the
+            hardware path; the real controller queue lives in c44b57fc/c44b5a50 and needs the
+            RTOS/interrupt side that the cold emulator does not have.
 
 Only the common-code alloc/log/memset hooks are stubbed (same boundary set as auth_run.py).
 Records that take a device-type branch whose tables are not loaded end in the emulator's
@@ -81,6 +87,22 @@ def run_mode(mode, verbose=True):
                 stubs[0xc4537314] = ('rffe_write_sim', 0)
         elif mode == 'w1':
             e.write(0xc3f8c0f0 + 4, struct.pack('<I', 1))
+        model_calls = []
+        if mode == 'model':
+            e.write(0xc3f8c0f0 + 4, struct.pack('<I', 0x20))
+            scan_set = {(d['bus'], d['maker'], d['product']) for d in L.read_scan()}
+
+            def rffe_model(r, regs):
+                desc, bus = regs[0], regs[1] & 0xFF
+                b = bytes(r.e.mem(desc, 0x24))
+                maker = b[0x19] | ((b[0x1A] >> 4) << 8)
+                product = b[0x18] | (b[0x1B] << 8)
+                usid = b[0x1A] & 0xF
+                ok = (bus, maker, product) in scan_set
+                model_calls.append((bus, maker, product, usid, ok))
+                return 0 if ok else 2
+
+            stubs[0xc44b57fc] = ('rffe_model', rffe_model)
         r = Runner(e, stubs, verbose=False)
         rec = 0x5c000000
         out = {}
@@ -92,23 +114,25 @@ def run_mode(mode, verbose=True):
                 if w[0] == 0xffffffff:
                     continue
                 e.write(rec, struct.pack('<16I', *w))
+                model_calls.clear()
                 try:
-                    ret, steps = r.call(0xc458554c, [rec, 0], sp=0x20000000, max_steps=500000)
+                    ret, steps = r.call(0xc458554c, [rec, 0], sp=0x20000000, max_steps=800000)
                     res[ret] = res.get(ret, 0) + 1
                     if ret != 1:
-                        details.append((i + 1, L.phys_dict(w)['type'], ret))
+                        details.append((i + 1, L.phys_dict(w)['type'], ret, list(model_calls)))
                 except Exception as ex:
                     res['err'] = res.get('err', 0) + 1
                     details.append((i + 1, L.phys_dict(w)['type'], 'err', str(ex)[:60]))
-            out[hwid] = (len(card.phy) - 1, res, details[:8])
+            out[hwid] = (len(card.phy) - 1, res, details)
             if verbose:
+                shown = details if mode == 'model' else details[:8]
                 print('%s mode=%-9s records=%d result=%s details=%s' % (
-                    hwid, mode, out[hwid][0], res, details[:8]))
+                    hwid, mode, out[hwid][0], res, shown[:12]))
         return out
     finally:
         e.close()
 
 
 if __name__ == '__main__':
-    for m in (os.environ.get('MODES') or 'skip,bus2,fakewrite,w1').split(','):
+    for m in (os.environ.get('MODES') or 'skip,bus2,fakewrite,w1,model').split(','):
         run_mode(m.strip())

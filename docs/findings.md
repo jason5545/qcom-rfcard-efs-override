@@ -2823,3 +2823,38 @@ mismatch that can block this command is therefore the missing RFFE parts on the 
 540's 23 real records name parts the phone's 513 scan does not contain) and bus/USID slot conflicts;
 the PA rev-0-vs-rev-1 difference does not enter this particular descriptor. This does not rule out
 another check later in `rf_device_factory` that does use the revision; it remains untested on hardware.
+
+### Putting a phone-scan model behind the RFFE transaction and running all records (2027-01-01, model run)
+
+`rffe_record_probe.py` now has a `model` mode. It supplies:
+- `0xc3f8c0f4 = 0x20` (the bus-group table entry `c44cbf38` checks), and
+- a replacement for `c44b57fc` (the RFFE transaction submitter) that decodes the 0x24-byte
+  descriptor and returns success (0) when the phone's `rffe_scan.dat` (513 card, 21 devices) has a
+  device with the same `(bus, maker, product)`, otherwise error 2. Revision and USID are ignored,
+  matching what the descriptor actually carries. This is a model of the controller, not vendor
+  hardware execution: the real `c44b57fc` path reaches the controller vtable method (`+0x138`,
+  called at `c44c6468` with `r0 = object, r1 = 0x218e001d, r2 = 2, r4 = 5, r5 = 0x1d`) and then
+  the RTOS queue/wait (`c44b5a50`, `c44b5c3c`, `c44b5c44`) which traps in the cold emulator.
+
+Model run (`MODES=model python3 tools/emu/op12-emu/emu6/rffe_record_probe.py`):
+
+| card | records | result |
+|---|---:|---|
+| 513 | 21 real | 21 return 1 (accepted) |
+| 540 | 23 real + 7 placeholders | 16 real return 1, 7 real return 0, 7 placeholders hit an unloaded branch (trap0 #7) |
+
+The seven 540 records the model rejects are exactly the parts absent from the phone scan:
+record 11 `3c6:8a@bus0x22`, 14 `3f3:2d@bus0x20`, 17 `217:41d@bus0x23`,
+18 `217:82b@bus0x23`, 20 `3aa:a9@bus0x23`, 21 `338:e@bus0x20`, 30 `217:68b@bus0x24`
+(descriptor `(bus, maker, product)` = `(34,0x3c6,0x8a)`, `(32,0x3f3,0x2d)`, `(35,0x217,0x41d)`,
+`(35,0x217,0x82b)`, `(35,0x3aa,0xa9)`, `(32,0x338,0xe)`, `(36,0x217,0x68b)`). The 16 records
+that pass include the four PA records with revision 0 vs the phone's revision 1, `217:81f`
+(rev 0x220 vs 0x210) and `3c6:2b@bus23`, because the descriptor has no revision and the model keys
+only on bus/maker/product. The seven placeholder slots (`w4 = 0x200`, low byte 0 → a different
+branch of `c455fe20`) were not modeled and still end in the trap0(#7) block.
+
+So under the phone-scan model the 540 card is **rejected at `c458554c` on its first RFFE record
+whose part is not on the CN board**, while 513 passes all 21. This is the concrete predicted
+accept/reject result from the emulator model; the real phone would add the controller's own
+response and any later factory checks. The revision mismatch is not what fails here; the seven
+absent parts are.
