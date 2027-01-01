@@ -2705,3 +2705,40 @@ tech/band bytes, calls `c5c04774`/`c62f0ba4` on the global factory registry at `
 check is buried inside that object construction path; there is no small standalone comparator to call with a 540
 record. A cold emulator has an empty `0xc36f9850` registry and no `rfc_common` object, so populating enough context
 to run `c631568c` means reconstructing the relevant part of `rfc_common_init`/`create_cmn_rf_devices` first.
+
+### The RFFE physical-device validator located: `c458554c`, its RFFE branch `c455fe20`, and the cold-context blocker (2027-01-01, continued)
+
+The QDB message «RFC rf_device_factory ERROR with RFFE Physical device ID %d instance %d M_ID %d P_ID %d P_REV %d. Cannot use RFC …»
+is emitted from the function at `c458554c` (the message pointers `0xf9e84b07`/`0xf9e84c12` are selected at `c4585614`/`c4585620`).
+It takes a pointer to one 64-byte card physical-device record in `r0` and a flag in `r1`; the printed M_ID/P_ID/P_REV are the record's
+maker/product/rev words at `+0x1c`/`+0x20`/`+0x24` (same layout as the records parsed by `tools/legacy_rffe_paths.py`). It returns
+non-zero when the record passes. The callers found in the loaded code are:
+
+- `c4586ca8` — `rfc_get_efs_rfdevice_settings_path` (rfc_cmw.cpp, lines ~20945–21150). It calls `rffe_read_device_info` (`c4560d7c`)
+  for each card record (`c4586e70`), then builds EFS setting paths; it calls `c458554c` at `c4586f08`/`c4586f44`.
+- `c456f398` — inside `rfcommon_atuner_manager.cpp` (calls `c458554c` at `c456f4f4`).
+- `c458c894` — the rfc_cmw.c helper whose message is «RFC ERROR with phy dev table. Phy dev idx %d id %d num valid devices found %d»
+  (rfc_cmw.cpp:5754); calls `c458554c` at `c458c928`.
+
+Dispatch inside `c458554c`: it switches on the record's type word `memw(r16+0)`. The PA types `0x6e`/`0x6f` (and the other RFFE types
+in the `0x33..0xa1` switch ranges) reach `c455fe20` at `c45855f4`. `c455fe20` first checks `memb(record+0x10)` (the low byte of the
+`w4` field, 2 for normal `0x202` records); for `== 2` it calls `c45600c8`. That builds a 12-byte descriptor on the stack from the
+record's bus (`+0x14`), product/assign fields (`+0x1c..+0x30`) and calls `c455fe0c` → `c44cbf38` with `(descriptor, bus)`, unless
+the global byte `gp+0x297d` is non-zero (`c4560118`→`c456015c`; with `gp+0x297d != 0` the lookup is skipped and the function returns
+success without checking). No writer to `gp+0x297d` was found among the loaded high/low code; the byte is read at many places
+(`c455fe7c`, `c455fef0`, `c455ff70`, `c455fff0`, `c4560118`, `c45605cc`, `c4560640`, `c45606b8`, `c4560720`, `c4560a38`, `c4560c5c`,
+`c45629b0`, `c4562ad0`, `c44cbf90`).
+
+**Run result (blocked by uninitialized global state, not by a decision).** Calling `c458554c` directly in the emulator with a 540
+record (`type=0x6f`, bus 0x20, maker 0x217, product 0x33e, rev 0) reaches `c455fe20` and `c45600c8`; `c455fe0c` calls `c44cbf38`,
+which reads `memw(0xc3f8c0f0 + (r1>>5)*4)` (and `c3f8c0d8`) — a table in the BSS/unloaded gap of the emulator segments, so it
+reads 0. The bounds test fails, `c4490360` (logging) runs into the common-code log path and ends at `trap0(#7)` (`a97fbecc`), which
+the emulator reports as PC 8 (`left the image at ec490008`). The same run with `gp+0x297d = 1` would skip the lookup, but that is
+not a validation result.
+
+So `rfc_common_init` / `create_cmn_rf_devices` (now located: `create_cmn_rf_devices` is `c45873bc`, called from `c4d43a0c`; the
+earlier note that it was `c4587760` was the interior call to `c458c5e0`) must run first to populate the RFFE bus tables at
+`0xc3f8c0d8`/`0xc3f8c0f0` and the RF device state; a cold fake context cannot get a meaningful accept/reject verdict from `c458554c`.
+Also `rfc_get_efs_rfdevice_settings_path` (`c4586ca8`) consumes `rffe_read_device_info` output — the card's AG fields when the skip
+switch is on, or scanned values when it is off — so the skip switch changes the M_ID/P_ID/P_REV values seen by the callers but is
+not itself the validator; that distinction remains to be tested once the device tables exist.
